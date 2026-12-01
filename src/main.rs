@@ -1,17 +1,41 @@
 mod app;
 
 use std::io::{self, IsTerminal};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use app::App;
+use playrust::progress::Progress;
 use playrust::{LESSONS_DIR, load_lessons, run_code};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::cursor::SetCursorStyle;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 use ratatui::crossterm::execute;
 
-fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
+/// 진행 기록이 바뀔 때마다 바로 파일에 쓴다 (터미널이 닫혀 끝나도 남게).
+/// 쓰기에 실패하면 같은 내용으로 다시 쓰지 않고 오류는 종료 후에 알린다
+struct Recorder {
+    path: Option<PathBuf>,
+    saved: Option<Progress>,
+    error: Option<String>,
+}
+
+impl Recorder {
+    fn record(&mut self, progress: Progress) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        if self.saved.as_ref() == Some(&progress) {
+            return;
+        }
+        if let Err(e) = progress.save(path) {
+            self.error = Some(e);
+        }
+        self.saved = Some(progress);
+    }
+}
+
+fn run(terminal: &mut DefaultTerminal, app: &mut App, recorder: &mut Recorder) -> io::Result<()> {
     let mut cursor = SetCursorStyle::DefaultUserShape;
     while !app.quitting() {
         terminal.draw(|frame| app::ui(frame, app))?;
@@ -28,6 +52,7 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             && key.kind == KeyEventKind::Press
         {
             app.on_key(key);
+            recorder.record(app.progress());
         }
     }
     Ok(())
@@ -60,12 +85,31 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    // 지난 진행 기록이 있으면 다 푼 레슨을 표시하고, 레슨 번호를 주지 않았으면 마지막 레슨에서 시작
+    let path = Progress::default_path();
+    let (saved, load_error) = match path.as_deref().map(Progress::load) {
+        Some(Ok(saved)) => (saved, None),
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
     let mut app = App::new(lessons);
-    app.start(start);
+    let resume = saved.as_ref().and_then(|progress| app.restore(progress));
+    app.start(start.or(resume));
+    let mut recorder = Recorder {
+        path,
+        saved,
+        error: None,
+    };
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, &mut app);
+    let result = run(&mut terminal, &mut app, &mut recorder);
     execute!(io::stdout(), SetCursorStyle::DefaultUserShape).ok();
     ratatui::restore();
+    if let Some(e) = load_error {
+        eprintln!("warning: ignored unreadable progress file: {e}");
+    }
+    if let Some(e) = recorder.error {
+        eprintln!("warning: failed to save progress: {e}");
+    }
     if let Err(e) = result {
         eprintln!("terminal error: {e}");
         return ExitCode::FAILURE;

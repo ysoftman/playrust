@@ -1,5 +1,7 @@
 //! 색 팔레트와 구문 강조 스타일, 떠 있는 창·목차 모양
 
+use std::borrow::Cow;
+
 use playrust::highlight::{Kind, highlight};
 use playrust::vim::Mode;
 use ratatui::layout::Rect;
@@ -54,7 +56,7 @@ pub(super) fn mode_color(mode: Mode) -> Color {
 }
 
 /// lualine 의 모드 칸(a 섹션)처럼 색 바탕에 검은 굵은 글자 (` NORMAL `)
-pub(super) fn badge(text: &str, bg: Color) -> Span<'_> {
+pub(super) fn badge<'a>(text: impl Into<Cow<'a, str>>, bg: Color) -> Span<'a> {
     Span::styled(text, Style::new().fg(BLACK).bg(bg).bold())
 }
 

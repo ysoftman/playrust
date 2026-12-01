@@ -64,7 +64,9 @@ impl fmt::Display for Point {
 }
 
 fn main() {
-    let p = Person { name: String::from("철수") };
+    let p = Person {
+        name: String::from("철수"),
+    };
     let r = Robot { id: 7 };
     println!("{}", p.hello());
     println!("{}", r.hello());

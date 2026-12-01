@@ -86,13 +86,33 @@ impl Editor {
         }
         // Insert 로 들어가면 Esc 까지 한 단위. 변화가 없었으면 Esc 에서 버린다.
         if self.mode == Mode::Insert || self.lines != before.0 {
-            if self.undo.len() >= UNDO_LIMIT {
-                self.undo.remove(0);
-            }
-            self.undo.push(before);
+            self.push_undo(before);
         }
         self.clamp();
         true
+    }
+
+    /// 내용을 text 로 바꾼다 (포맷 결과 등). 바뀌었으면 Normal 의 `u` 로 되돌릴 수 있게 undo 한 단위로
+    /// 남기고, 커서는 그 자리를 줄·글자 수로 자른다
+    pub fn set_text(&mut self, text: &str) {
+        let lines: Vec<String> = if self.multiline {
+            text.split('\n').map(String::from).collect()
+        } else {
+            vec![text.replace('\n', " ")]
+        };
+        if lines == self.lines {
+            return;
+        }
+        self.push_undo(self.snapshot());
+        self.lines = lines;
+        self.clamp();
+    }
+
+    fn push_undo(&mut self, snapshot: Snapshot) {
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(snapshot);
     }
 
     pub fn text(&self) -> String {
@@ -727,6 +747,35 @@ mod tests {
         e.key(Key::Esc);
         typ(&mut e, "u");
         assert_eq!(e.text(), "ab");
+    }
+
+    #[test]
+    fn set_text_is_one_undo_step() {
+        let mut e = normal("fn main(){\nlet x=1;\n}", true);
+        typ(&mut e, "jA  ");
+        e.key(Key::Esc);
+        let typed = e.text();
+        assert_eq!(e.cursor(), (1, 9));
+
+        // 커서는 그 자리를 새 줄·글자 수로 자른다
+        e.set_text("fn main() {\n    let x = 1;\n}");
+        assert_eq!(e.lines(), ["fn main() {", "    let x = 1;", "}"]);
+        assert_eq!(e.cursor(), (1, 9));
+        check(&e);
+        e.set_text("x");
+        assert_eq!(e.cursor(), (0, 0));
+
+        // 같은 내용이면 undo 를 남기지 않는다
+        e.set_text("x");
+        typ(&mut e, "u");
+        assert_eq!(e.lines(), ["fn main() {", "    let x = 1;", "}"]);
+        typ(&mut e, "u");
+        assert_eq!(e.text(), typed);
+
+        // 한 줄 편집기는 줄바꿈을 공백으로
+        let mut e = normal("a", false);
+        e.set_text("b\nc");
+        assert_eq!(e.text(), "b c");
     }
 
     #[test]

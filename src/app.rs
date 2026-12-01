@@ -9,8 +9,9 @@ mod ui;
 
 use std::cell::Cell;
 
+use playrust::progress::Progress;
 use playrust::vim::{Editor, Key, Mode};
-use playrust::{Lesson, Quiz, RunOutput, fill_blanks, is_correct};
+use playrust::{Lesson, Quiz, RunOutput, fill_blanks, format_code, is_correct};
 use ratatui::crossterm::cursor::SetCursorStyle;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use text::{find_all, follow};
@@ -220,6 +221,10 @@ pub struct App {
     jump: Cell<Option<(bool, bool)>>,
     // 마지막 검색 이동에서 일치를 못 찾았다 (다음 키까지 하단 줄에 알린다)
     not_found: Cell<bool>,
+    // 예제 편집을 마칠 때 고친 코드를 포맷한다 (기본은 rustfmt, 테스트는 바꿔 끼운다)
+    format: fn(&str) -> Result<String, String>,
+    // 마지막 편집 마침에서 포맷하지 못한 이유 (다음 키까지 하단 줄에 알린다)
+    format_error: Option<String>,
     quit: bool,
 }
 
@@ -252,6 +257,8 @@ impl App {
             search: None,
             jump: Cell::new(None),
             not_found: Cell::new(false),
+            format: format_code,
+            format_error: None,
             quit: false,
         }
     }
@@ -262,6 +269,30 @@ impl App {
             Some(i) => self.open_lesson(i),
             None => self.open(Popup::Lessons),
         }
+    }
+
+    /// 지금 진행 기록 (지금 레슨, 다 푼 레슨)
+    pub fn progress(&self) -> Progress {
+        Progress {
+            lesson: Some(self.current().id.clone()),
+            done: self
+                .lessons
+                .iter()
+                .zip(&self.done)
+                .filter(|(_, done)| **done)
+                .map(|(lesson, _)| lesson.id.clone())
+                .collect(),
+        }
+    }
+
+    /// 진행 기록의 다 푼 레슨을 표시하고 마지막으로 본 레슨 번호(0부터)를 돌려준다.
+    /// 지금 레슨 목록에 없는 id 는 무시한다
+    pub fn restore(&mut self, progress: &Progress) -> Option<usize> {
+        for (lesson, done) in self.lessons.iter().zip(&mut self.done) {
+            *done = progress.done.contains(&lesson.id);
+        }
+        let id = progress.lesson.as_ref()?;
+        self.lessons.iter().position(|lesson| &lesson.id == id)
     }
 
     pub fn quitting(&self) -> bool {
@@ -355,6 +386,7 @@ impl App {
             return self.on_key(KeyEvent::new(KeyCode::Char(c), rest));
         }
         self.not_found.set(false);
+        self.format_error = None;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         // 종료 확인 중에 Ctrl+C 를 한 번 더 누르면 바로 종료
         if ctrl && key.code == KeyCode::Char('c') {
@@ -701,8 +733,8 @@ impl App {
         }
     }
 
-    /// 예제 편집을 마친다: Normal 로 돌리고 (대기 중인 연산자도 취소), 원본과 같으면 수정본을 버린다.
-    /// 편집 중이었으면 true
+    /// 예제 편집을 마친다: Normal 로 돌리고 (대기 중인 연산자도 취소), 고쳤으면 포맷한 뒤
+    /// 원본과 같으면 수정본을 버린다. 편집 중이었으면 true
     fn stop_editing(&mut self) -> bool {
         if !std::mem::take(&mut self.editing) {
             return false;
@@ -710,10 +742,25 @@ impl App {
         if let Some(editor) = self.drafts[self.lesson].as_mut() {
             editor.key(Key::Esc);
         }
+        if self.modified() {
+            self.format_draft();
+        }
         if !self.modified() {
             self.drafts[self.lesson] = None;
         }
         true
+    }
+
+    /// 수정본을 포맷한다 (다시 편집할 때 u 로 포맷 전으로 되돌릴 수 있다).
+    /// 문법 오류 등으로 못 하면 그대로 두고 이유를 하단 줄에 알린다
+    fn format_draft(&mut self) {
+        let Some(editor) = self.drafts[self.lesson].as_mut() else {
+            return;
+        };
+        match (self.format)(&editor.text()) {
+            Ok(code) => editor.set_text(code.trim_end()),
+            Err(e) => self.format_error = Some(e),
+        }
     }
 
     fn quiz_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {

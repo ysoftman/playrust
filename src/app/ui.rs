@@ -11,7 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, ListState, Padding, Paragraph, Widget};
 
 use super::style::{
-    BLACK, BLUE, COMMENT, CURSORLINE, CYAN, GREEN, ORANGE, PURPLE, RED, SEARCH_BG, WRONG_BG,
+    BLACK, BLUE, COMMENT, CURSORLINE, CYAN, GRAY, GREEN, ORANGE, PURPLE, RED, SEARCH_BG, WRONG_BG,
     YELLOW, badge, float_block, kind_style, mode_color, panel_block, rich, styled, text_area,
     toc_list, toc_number,
 };
@@ -21,15 +21,16 @@ use super::text::{
 };
 use super::{App, Output, Popup, Screen, Scroll, Status};
 
-/// `?` 키 도움말 팝업 내용. 들여쓰기 없는 줄은 제목(굵게), 두 칸 공백 앞 단어는 이름(청록),
-/// 두 칸 공백이 없는 들여쓴 줄은 참고(흐리게)로 그린다
+/// `?` 키 도움말 팝업 내용. 들여쓰기 없는 줄은 섹션 제목(두 칸 공백 앞은 노란 배지, 뒤는 흐린 설명),
+/// 들여쓴 줄의 두 칸 공백 앞 단어는 이름(청록), 두 칸 공백이 없는 들여쓴 줄은 참고(흐리게)로 그린다.
+/// 두 칸 들여 시작하는 줄(이름·참고)이 항목 하나의 시작이고, 항목 사이에는 구분선을 긋는다
 pub(super) const KEYS: &str = "\
 Screens
   Lesson    j/k gg G move · ^E/^Y scroll · PgUp/PgDn ^F/^B ^D/^U page
             / search · n/N next/prev · Esc clear · ,r run · ,e edit
             ,R reset to original · ^O quiz (resumes) · q quit
   Editing   vim keys in the Example box (Enter too) · ,r run (NORMAL)
-            PgUp/PgDn output · ^F/^B ^D/^U cursor · ^O done editing
+            PgUp/PgDn output · ^F/^B ^D/^U cursor · ^O done + rustfmt
   Quiz      type into the blank (INSERT) · Esc → NORMAL · Enter check
             Tab/Shift+Tab next/prev blank · ,h hint · ,a show solution
             ↑/↓ scroll code (j/k in NORMAL) · PgUp/PgDn ^F/^B ^D/^U panel
@@ -37,7 +38,7 @@ Screens
   Result    Enter next lesson (last one: lessons) · ^O lesson · q quit
   Anywhere  ^L lessons · ? help (not in INSERT) · ^C quit (twice: at once)
             leader , + key: not in INSERT (Esc first), other keys cancel
-vim keys in quiz blanks and example editor (* example editor only)
+vim keys  in quiz blanks and example editor (* example editor only)
   INSERT    type · Backspace/Delete ^W · ←/→ Home/End · Esc → NORMAL
             Enter new line* · Tab 4 spaces* · ↑/↓ prev/next line*
   move      h l ← → · 0 ^ $ · w b e · j k ↑ ↓* · Enter* · gg G* · / n N*
@@ -226,24 +227,62 @@ fn popup_area(frame: &mut Frame, width: u16, height: u16) -> Rect {
     area
 }
 
-pub(super) fn keys_lines() -> Vec<Line<'static>> {
-    KEYS.lines()
-        .map(|line| match line.strip_prefix("  ") {
-            None => line.bold().into(),
-            Some(rest) => match rest.find("  ") {
-                Some(0) => line.into(),
-                Some(i) => Line::from(vec!["  ".into(), rest[..i].fg(CYAN), rest[i..].into()]),
-                None => line.dim().into(),
-            },
-        })
-        .collect()
+/// 도움말 섹션 제목: 이름은 앞뒤 한 칸 공백을 둔 노란 배지, 두 칸 공백 뒤 설명은 흐리게,
+/// 그 뒤로 폭 width 까지 실선을 그어 섹션 경계를 보인다
+fn keys_heading(line: &str, width: u16) -> Line<'_> {
+    let (name, note) = line.split_once("  ").unwrap_or((line, ""));
+    let mut spans = vec![badge(format!(" {name} "), YELLOW)];
+    if !note.is_empty() {
+        spans.extend([" ".into(), note.dim()]);
+    }
+    // 선 앞 한 칸 공백
+    let used = spans.iter().map(Span::width).sum::<usize>() + 1;
+    let rest = usize::from(width).saturating_sub(used);
+    if rest > 0 {
+        spans.extend([" ".into(), "─".repeat(rest).fg(GRAY)]);
+    }
+    Line::from(spans)
+}
+
+/// 같은 섹션 안 항목 사이 구분선 (항목처럼 두 칸 들여 폭 width 까지, 테두리와 같은 회색)
+fn keys_rule(width: u16) -> Line<'static> {
+    let rule = "─".repeat(usize::from(width).saturating_sub(2));
+    Line::from(vec!["  ".into(), rule.fg(GRAY)])
+}
+
+/// `?` 도움말 줄. 섹션 제목과 항목 사이 구분선은 폭 width 까지 긋는다
+/// (width 0 이면 구분선이 글자 폭을 늘리지 않아 내용 폭을 잴 때 쓴다)
+pub(super) fn keys_lines(width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    // 섹션의 첫 항목 위에는 제목 줄이 있어 구분선을 긋지 않는다
+    let mut first = true;
+    for line in KEYS.lines() {
+        let Some(rest) = line.strip_prefix("  ") else {
+            lines.push(keys_heading(line, width));
+            first = true;
+            continue;
+        };
+        // 두 칸 공백으로 시작하면 앞 항목의 이어지는 줄
+        let found = rest.find("  ");
+        if found == Some(0) {
+            lines.push(line.into());
+            continue;
+        }
+        if !std::mem::take(&mut first) {
+            lines.push(keys_rule(width));
+        }
+        lines.push(match found {
+            Some(i) => Line::from(vec!["  ".into(), rest[..i].fg(CYAN), rest[i..].into()]),
+            None => line.dim().into(),
+        });
+    }
+    lines
 }
 
 /// 화면 가운데 키 도움말 팝업 (넘치면 ↑/↓ 스크롤)
 fn keys_ui(frame: &mut Frame, app: &App) {
-    let keys = keys_lines();
-    let width = lines_width(&keys).min(frame.area().width.saturating_sub(4));
-    let lines = wrap_lines(&keys, width);
+    let width = lines_width(&keys_lines(0)).min(frame.area().width.saturating_sub(4));
+    let lines = wrap_lines(&keys_lines(width), width);
     let area = popup_area(frame, width, to_u16(lines.len()));
     let block = float_block(" Keys ").title_bottom(Line::from(" ?/Esc close ").right_aligned());
     render_scrolled(frame, area, lines, block, &app.keys_scroll, " ↑/↓ ");
@@ -535,17 +574,22 @@ fn lesson_ui(frame: &mut Frame, app: &App) {
         };
         render_scrolled(frame, panel, lines, block, &app.panel_scroll, hint);
     }
-    // 검색 이동에서 일치가 없으면 vim 처럼 하단 줄에 알린다 (다음 키까지)
+    // 검색 이동에서 일치가 없거나 편집을 마칠 때 포맷하지 못했으면 vim 처럼 하단 줄에 알린다
+    // (다음 키까지)
     if app.not_found.get() {
-        let area = frame.area();
-        let bottom = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
         let query = app.search.as_deref().unwrap_or_default();
-        frame.render_widget(Clear, bottom);
-        frame.render_widget(
-            Line::from(format!("Pattern not found: {query}")).fg(RED),
-            bottom,
-        );
+        bottom_message(frame, format!("Pattern not found: {query}"));
+    } else if let Some(error) = &app.format_error {
+        bottom_message(frame, format!("Not formatted: {error}"));
     }
+}
+
+/// 하단 줄을 지우고 빨간 알림 한 줄
+fn bottom_message(frame: &mut Frame, text: String) {
+    let area = frame.area();
+    let bottom = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
+    frame.render_widget(Clear, bottom);
+    frame.render_widget(Line::from(text).fg(RED), bottom);
 }
 
 /// page 의 area 안에서 query 와 같은 글자가 이어진 칸 (줄, 시작 x, 끝 x). 화면에 보이는 그대로

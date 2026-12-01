@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use playrust::vim::{Editor, Mode};
-use playrust::{BLANK, LESSONS_DIR, RunOutput, load_lessons};
+use playrust::{BLANK, LESSONS_DIR, RunOutput, format_code, load_lessons};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
@@ -173,14 +173,28 @@ const SIZES: [(u16, u16); 5] = [(80, 24), (120, 40), (40, 12), (12, 5), (1, 1)];
 fn fixture_app() -> App {
     let lessons = FIXTURE
         .iter()
-        .map(|text| toml::from_str(text).expect("fixture 레슨"))
+        .enumerate()
+        .map(|(i, text)| Lesson {
+            // 진행 기록에 남는 id (실제 레슨은 파일명 stem)
+            id: format!("{:02}-fixture", i + 1),
+            ..toml::from_str(text).expect("fixture 레슨")
+        })
         .collect();
-    App::new(lessons)
+    keep_format(App::new(lessons))
+}
+
+/// 편집 마침 포맷은 그대로 둔다 (화면·키 테스트가 rustfmt 에 기대지 않게.
+/// rustfmt 포맷은 done_editing_formats_example 에서)
+fn keep_format(mut app: App) -> App {
+    app.format = |code| Ok(code.to_string());
+    app
 }
 
 /// 실제 lessons/ 의 레슨 (내용과 무관한 스모크 테스트에만)
 fn real_app() -> App {
-    App::new(load_lessons(Path::new(LESSONS_DIR)).expect("레슨 로딩 실패"))
+    keep_format(App::new(
+        load_lessons(Path::new(LESSONS_DIR)).expect("레슨 로딩 실패"),
+    ))
 }
 
 fn press(app: &mut App, code: KeyCode) {
@@ -601,7 +615,7 @@ fn help_lines_fit_in_80_columns() {
     for tip in [QUIZ_TIP, BLANKS_TIP] {
         assert!(Span::raw(tip).width() <= 80, "{tip}");
     }
-    for line in keys_lines() {
+    for line in keys_lines(0) {
         assert!(line.width() + 4 <= 80, "{line}");
     }
     // 없어진 화면 전환 키는 도움말에 남지 않는다
@@ -999,9 +1013,17 @@ fn keys_popup_renders_on_any_size() {
         render(&app, w, h);
     }
 
-    // 80x24 는 스크롤 없이 다 보이고 머리줄·하단 줄도 가리지 않는다
+    // 80x40 은 스크롤 없이 다 보이고 머리줄·하단 줄도 가리지 않는다
+    // (80x24 는 항목 사이 구분선만큼 넘쳐 ↑/↓ 로 스크롤)
+    // 스크롤 키 안내는 팝업 위 테두리에만 (본문에도 ↑/↓ 가 있다)
+    let top_border = |screen: &str| {
+        let line = screen.lines().find(|l| l.contains("┌ Keys"));
+        line.unwrap_or_else(|| panic!("{screen}")).to_string()
+    };
     app.keys_scroll.set(0);
-    let full = render(&app, 80, 24);
+    assert!(top_border(&render(&app, 80, 24)).contains(" ↑/↓ "));
+    let full = render(&app, 80, 40);
+    assert!(!top_border(&full).contains("↑/↓"), "{full}");
     assert!(
         full.contains("Screens") && full.contains("Unsupported"),
         "{full}"
@@ -1010,21 +1032,44 @@ fn keys_popup_renders_on_any_size() {
     assert!(full.lines().next().unwrap().contains(&header), "{full}");
     assert!(full.lines().last().unwrap().contains(" NORMAL "), "{full}");
 
+    // 섹션 제목은 앞뒤 한 칸 공백을 둔 노란 배지라 키 줄과 구분되고, 뒤 설명은 배지 밖
+    let buf = buffer(&app, 80, 40);
+    for (anchor, name) in [
+        (" Screens ", " Screens "),
+        (" vim keys  in quiz", " vim keys "),
+    ] {
+        let (x, y) = find(&buf, anchor);
+        let width = to_u16(name.len());
+        for dx in 0..width {
+            let cell = &buf[(x + dx, y)];
+            assert_eq!((cell.fg, cell.bg), (BLACK, YELLOW), "{name} {dx}");
+            assert!(cell.modifier.contains(Modifier::BOLD), "{name} {dx}");
+        }
+        assert_eq!(buf[(x + width, y)].bg, Color::Reset, "{name}");
+    }
+
     // 한글 배경(레슨 1 설명) 위에서도 팝업 왼쪽 테두리 앞 칸에 2칸 문자가 걸치지 않는다
     app.popup = None;
     app.open_lesson(0);
     question(&mut app);
-    let buf = buffer(&app, 80, 24);
-    let (x, top) = find(&buf, "┌ Keys");
-    let bottom = top + to_u16(keys_lines().len()) + 1;
-    for y in top..=bottom {
-        let border = match y {
-            _ if y == top => "┌",
-            _ if y == bottom => "└",
-            _ => "│",
-        };
-        assert_eq!(buf[(x, y)].symbol(), border, "{y}행");
-        assert!(Span::raw(buf[(x - 1, y)].symbol()).width() <= 1, "{y}행");
+    // (80x40 은 내용 높이 그대로, 80x24 는 화면 높이에 맞춘 팝업)
+    let rows = to_u16(keys_lines(lines_width(&keys_lines(0))).len());
+    for (h, inner) in [(40, rows), (24, 22)] {
+        let buf = buffer(&app, 80, h);
+        let (x, top) = find(&buf, "┌ Keys");
+        let bottom = top + inner + 1;
+        for y in top..=bottom {
+            let border = match y {
+                _ if y == top => "┌",
+                _ if y == bottom => "└",
+                _ => "│",
+            };
+            assert_eq!(buf[(x, y)].symbol(), border, "{h} {y}행");
+            assert!(
+                Span::raw(buf[(x - 1, y)].symbol()).width() <= 1,
+                "{h} {y}행"
+            );
+        }
     }
     app.popup = None;
     open_quiz(&mut app, 1);
@@ -1042,6 +1087,57 @@ fn keys_popup_renders_on_any_size() {
     assert!(end > 0);
     press(&mut app, KeyCode::Char('k'));
     assert_eq!(app.keys_scroll.get(), end - 1);
+}
+
+/// 섹션 제목 뒤에는 오른쪽 끝까지 실선, 같은 섹션 항목 사이마다 구분선 (제목 바로 아래는 없음)
+#[test]
+fn keys_help_separates_sections_and_entries() {
+    let width = lines_width(&keys_lines(0));
+    let lines = keys_lines(width);
+    let texts: Vec<String> = lines.iter().map(ToString::to_string).collect();
+    let is_rule = |t: &str| t.starts_with("  ─") && t.trim_start().chars().all(|c| c == '─');
+    let is_heading = |t: &str| t.starts_with(' ') && !t.starts_with("  ");
+    let width = usize::from(width);
+    for (line, text) in lines.iter().zip(&texts) {
+        assert!(line.width() <= width, "{text}");
+    }
+    for heading in [" Screens ", " vim keys "] {
+        let i = texts.iter().position(|t| t.starts_with(heading)).unwrap();
+        assert!(
+            texts[i].contains(" ──") && texts[i].ends_with('─'),
+            "{}",
+            texts[i]
+        );
+        assert_eq!(lines[i].width(), width, "{}", texts[i]);
+        assert_eq!(lines[i].spans.last().unwrap().style.fg, Some(GRAY));
+    }
+    let names = [
+        "Lesson",
+        "Editing",
+        "Quiz",
+        "Result",
+        "Anywhere",
+        "INSERT",
+        "move",
+        "insert",
+        "edit",
+        "Unsupported",
+    ];
+    for name in names {
+        let i = texts
+            .iter()
+            .position(|t| t.starts_with(&format!("  {name}")))
+            .unwrap_or_else(|| panic!("{name}"));
+        let above = &texts[i - 1];
+        if matches!(name, "Lesson" | "INSERT") {
+            assert!(is_heading(above), "{name}: {above}");
+        } else {
+            assert!(is_rule(above), "{name}: {above}");
+            assert_eq!(lines[i - 1].width(), width, "{name}");
+            assert_eq!(lines[i - 1].spans[1].style.fg, Some(GRAY), "{name}");
+        }
+    }
+    assert_eq!(texts.iter().filter(|t| is_rule(t)).count(), names.len() - 2);
 }
 
 #[test]
@@ -1511,6 +1607,140 @@ fn all_correct_marks_lesson_done() {
         toc.contains(&format!(" Lessons 1/{n} ")) && toc.contains(&done),
         "{toc}"
     );
+}
+
+#[test]
+fn progress_records_lesson_and_done() {
+    let mut app = fixture_app();
+    let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        app.progress(),
+        Progress {
+            lesson: Some("01-fixture".into()),
+            done: Vec::new(),
+        }
+    );
+
+    // 레슨을 옮기면 지금 레슨, 퀴즈를 다 맞히면 다 푼 레슨으로 남는다 (정답 보기로 넘기면 아님)
+    ctrl(&mut app, 'l');
+    press(&mut app, KeyCode::Char('G'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.progress().lesson.as_deref(), Some("03-fixture"));
+    quiz_from_start(&mut app);
+    skip_quizzes(&mut app);
+    assert!(app.progress().done.is_empty());
+    open_quiz(&mut app, 1);
+    while app.screen == Screen::Quiz {
+        for answer in answers(&app) {
+            type_str(&mut app, &answer);
+            press(&mut app, KeyCode::Tab);
+        }
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+    }
+    assert_eq!(
+        app.progress(),
+        Progress {
+            lesson: Some("02-fixture".into()),
+            done: ids(&["02-fixture"]),
+        }
+    );
+
+    // 새로 띄운 앱에 되살리면 다 푼 레슨(✓)과 마지막 레슨 번호가 돌아오고 기록도 같다
+    let saved = app.progress();
+    let mut next = fixture_app();
+    assert_eq!(next.restore(&saved), Some(1));
+    next.start(Some(1));
+    assert_eq!((next.screen, next.popup), (Screen::Lesson, None));
+    assert_eq!(next.progress(), saved);
+    ctrl(&mut next, 'l');
+    let toc = render(&next, 80, 24);
+    assert!(
+        toc.contains(&format!("{} ✓", next.lessons[1].title)),
+        "{toc}"
+    );
+
+    // 지금 목록에 없는 레슨 id 는 무시 (레슨이 지워졌거나 이름이 바뀐 경우)
+    let mut next = fixture_app();
+    let stale = Progress {
+        lesson: Some("99-gone".into()),
+        done: ids(&["99-gone", "03-fixture"]),
+    };
+    assert_eq!(next.restore(&stale), None);
+    assert_eq!(next.done, [false, false, true]);
+    assert_eq!(next.restore(&Progress::default()), None);
+    assert_eq!(next.done, [false; 3]);
+}
+
+/// 예제 편집을 마치면(^O, 다른 화면으로 가도) 고친 코드를 rustfmt 로 포맷한다.
+/// 다시 편집하면 u 로 포맷 전으로, 문법 오류면 그대로 두고 하단 줄에 이유, 포맷하니 원본과 같으면 수정본을 버린다
+#[test]
+fn done_editing_formats_example() {
+    let mut app = fixture_app();
+    app.format = format_code;
+    let draft = |app: &App| app.draft().map(Editor::lines).unwrap_or_default().to_vec();
+    // 끝 줄 `}` 위에 줄을 열어 입력
+    let add_line = |app: &mut App, text: &str| {
+        leader(app, 'e');
+        let row = app.draft().unwrap().lines().len() - 2;
+        app.drafts[0].as_mut().unwrap().set_cursor(row, 0);
+        press(app, KeyCode::Char('o'));
+        type_str(app, text);
+        press(app, KeyCode::Esc);
+    };
+
+    add_line(&mut app, "let   x=1;");
+    assert!(draft(&app).iter().any(|l| l.ends_with("let   x=1;")));
+    ctrl(&mut app, 'o');
+    assert!(!app.editing && app.format_error.is_none());
+    let formatted = draft(&app);
+    assert_eq!(formatted[formatted.len() - 2], "    let x = 1;");
+    assert_eq!(
+        formatted.join("\n"),
+        format!("{}\n    let x = 1;\n}}", {
+            let example = app.current().example.trim_end();
+            example.strip_suffix("\n}").unwrap().to_string()
+        })
+    );
+
+    // 다시 편집하면 u 로 포맷 전으로, 마치면 다시 포맷
+    leader(&mut app, 'e');
+    press(&mut app, KeyCode::Char('u'));
+    assert!(draft(&app).iter().any(|l| l.ends_with("let   x=1;")));
+    ctrl(&mut app, 'o');
+    assert_eq!(draft(&app), formatted);
+
+    // 문법 오류: 그대로 두고 다음 키까지 하단 줄에 이유
+    add_line(&mut app, "let y = ;");
+    ctrl(&mut app, 'o');
+    assert!(!app.editing);
+    assert!(draft(&app).iter().any(|l| l.ends_with("let y = ;")));
+    let error = app.format_error.clone().unwrap();
+    assert!(error.starts_with("error: expected expression"), "{error}");
+    let line = foot(&app, 80);
+    assert!(line.starts_with("Not formatted: error:"), "{line}");
+    press(&mut app, KeyCode::Char('j'));
+    assert!(app.format_error.is_none());
+    let line = foot(&app, 80);
+    assert!(!line.contains("Not formatted"), "{line}");
+
+    // 편집 중에 목차에서 레슨을 열어도 (편집을 마치므로) 포맷
+    leader(&mut app, 'R');
+    add_line(&mut app, "let   z=2;");
+    toc_enter(&mut app);
+    assert!(!app.editing);
+    assert!(draft(&app).iter().any(|l| l == "    let z = 2;"));
+
+    // 포맷하니 원본과 같으면 수정본을 버린다 (,R 할 일이 없다)
+    leader(&mut app, 'R');
+    leader(&mut app, 'e');
+    app.drafts[0].as_mut().unwrap().set_cursor(1, 0);
+    press(&mut app, KeyCode::Char('i'));
+    type_str(&mut app, "   ");
+    press(&mut app, KeyCode::Esc);
+    assert!(app.modified());
+    ctrl(&mut app, 'o');
+    assert!(app.draft().is_none() && !app.modified());
 }
 
 #[test]

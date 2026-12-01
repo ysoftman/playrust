@@ -1,8 +1,9 @@
 pub mod highlight;
+pub mod progress;
 pub mod vim;
 
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -95,6 +96,40 @@ pub struct RunOutput {
     pub success: bool,
     /// 컴파일 실패면 rustc 에러, 성공이면 프로그램 출력(stdout + stderr)
     pub output: String,
+}
+
+/// 로컬 rustfmt 로 코드를 포맷한다 (실행과 같은 edition 2024). 문법 오류가 있거나 rustfmt 가
+/// 없으면 이유 한 줄을 Err 로 돌려준다
+pub fn format_code(code: &str) -> Result<String, String> {
+    let mut child = Command::new("rustfmt")
+        .args(["--edition", "2024", "--emit", "stdout"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => {
+                "rustfmt not found. Install it: rustup component add rustfmt".to_string()
+            }
+            _ => format!("Failed to run rustfmt: {e}"),
+        })?;
+    // 출력 파이프가 차서 서로 기다리지 않게 입력은 따로 쓴다
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let input = code.to_string();
+    let writer = thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed to run rustfmt: {e}"))?;
+    writer.join().ok();
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    Err(stderr
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("rustfmt failed")
+        .to_string())
 }
 
 /// 로컬 rustc 로 컴파일해 실행한다. 실행은 TIME_LIMIT 안에 끝나야 한다.
@@ -304,6 +339,44 @@ mod tests {
             }
         }
         assert!(errors.is_empty(), "레슨 검증 실패:\n{}", errors.join("\n"));
+    }
+
+    #[test]
+    fn format_code_formats_or_reports_syntax_error() {
+        assert_eq!(
+            format_code("fn main(){let x=1;}"),
+            Ok("fn main() {\n    let x = 1;\n}\n".to_string())
+        );
+        let err = format_code("fn main(){let x=;}").unwrap_err();
+        assert!(err.starts_with("error: expected expression"), "{err}");
+    }
+
+    /// 예제 편집을 마치면 rustfmt 로 포맷하므로, 원본 예제가 이미 포맷돼 있어야 한 글자를 고쳐도
+    /// 예제 전체 모양이 바뀌지 않는다
+    #[test]
+    fn lesson_examples_are_rustfmt_clean() {
+        let lessons = load_lessons(Path::new(LESSONS_DIR)).unwrap();
+        let failures: Vec<String> = thread::scope(|s| {
+            let handles: Vec<_> = lessons
+                .iter()
+                .map(|lesson| {
+                    s.spawn(move || match format_code(&lesson.example) {
+                        Ok(code) if code.trim_end() == lesson.example.trim_end() => None,
+                        Ok(code) => Some(format!("=== {} ===\n{code}", lesson.id)),
+                        Err(e) => Some(format!("=== {} ===\n{e}", lesson.id)),
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .filter_map(|h| h.join().unwrap())
+                .collect()
+        });
+        assert!(
+            failures.is_empty(),
+            "rustfmt 결과와 다른 예제:\n{}",
+            failures.join("\n")
+        );
     }
 
     #[test]

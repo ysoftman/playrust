@@ -214,6 +214,9 @@ pub struct App {
     last_row: Cell<u16>,
     // 레슨 보기 커서의 칸 (n/N 으로 간 일치의 첫 칸, 줄을 옮기면 None 이고 줄 첫 칸에 그린다)
     cursor_x: Cell<Option<u16>>,
+    // 보기 커서를 글자·단어 단위로 옮길 키들 (h l 0 ^ $ w b e 등). 글자 자리는 그려 봐야 알아서
+    // 렌더가 그려진 줄들에 편집기와 같은 이동을 적용한다
+    moves: Cell<Vec<Key>>,
     // 보기 커서가 놓인 예제 (줄, 그 접힌 줄의 첫 글자). 예제 박스 안일 때만이고 편집을 여기서 시작한다
     cursor_line: Cell<Option<(usize, usize)>>,
     panel_scroll: Scroll,
@@ -262,6 +265,7 @@ impl App {
             cursor_row: Cell::new(0),
             last_row: Cell::new(u16::MAX),
             cursor_x: Cell::new(None),
+            moves: Cell::new(Vec::new()),
             cursor_line: Cell::new(None),
             panel_scroll: Scroll::default(),
             quiz_scroll: Scroll::default(),
@@ -663,7 +667,7 @@ impl App {
         if std::mem::take(&mut self.g_pending) && code == KeyCode::Char('g') && !ctrl {
             self.scroll.set(0);
             self.cursor_row.set(0);
-            self.cursor_x.set(None);
+            self.reset_x();
             return true;
         }
         // 화면을 넘기면 커서도 같은 줄 수만큼 (vim 의 ^D/^U 처럼 화면 안 자리를 유지)
@@ -671,7 +675,11 @@ impl App {
             let n = self.scroll.page(down, half);
             self.cursor_row
                 .set(self.cursor_row.get().saturating_add_signed(n));
-            self.cursor_x.set(None);
+            self.reset_x();
+            return true;
+        }
+        if !ctrl && let Some(key) = view_motion(code) {
+            self.move_in_text(key);
             return true;
         }
         match code {
@@ -687,7 +695,7 @@ impl App {
                 let row = self.cursor_row.get();
                 if !(top..=bottom).contains(&row) {
                     self.cursor_row.set(row.clamp(top, bottom));
-                    self.cursor_x.set(None);
+                    self.reset_x();
                 }
             }
             _ if ctrl => return false,
@@ -698,7 +706,7 @@ impl App {
             KeyCode::Char('G') => {
                 self.scroll.set(u16::MAX);
                 self.cursor_row.set(u16::MAX);
-                self.cursor_x.set(None);
+                self.reset_x();
             }
             KeyCode::Char('q') => self.open(Popup::Quit),
             _ => return false,
@@ -712,9 +720,23 @@ impl App {
         let row = self.cursor_row.get().saturating_add_signed(delta);
         let row = row.min(self.last_row.get());
         self.cursor_row.set(row);
-        self.cursor_x.set(None);
+        self.reset_x();
         let top = follow(self.scroll.get(), row, self.scroll.height.get());
         self.scroll.set(top.min(self.scroll.max.get()));
+    }
+
+    /// 레슨 보기 커서를 편집기의 이동 키대로 옮긴다 (h l 0 ^ $ w b e Enter).
+    /// 2칸 글자, 줄 끝, 단어 자리는 그려진 줄에서 알 수 있어 다음 렌더가 옮긴다
+    fn move_in_text(&mut self, key: Key) {
+        let mut moves = self.moves.take();
+        moves.push(key);
+        self.moves.set(moves);
+    }
+
+    /// 보기 커서를 줄 첫 칸으로 (아직 옮기지 않은 이동 키도 버린다)
+    fn reset_x(&self) {
+        self.cursor_x.set(None);
+        self.moves.take();
     }
 
     /// 화면을 바꾸지 않고 레슨 화면의 예제 박스 안에서 편집을 시작한다 (수정본이 있으면 이어서).
@@ -850,7 +872,7 @@ impl App {
     fn reset_view(&mut self) {
         self.scroll.set(0);
         self.cursor_row.set(0);
-        self.cursor_x.set(None);
+        self.reset_x();
         self.view_lines.set((0, 0));
         self.clear_output();
     }
@@ -942,6 +964,20 @@ impl App {
             None => SetCursorStyle::DefaultUserShape,
         }
     }
+}
+
+/// 레슨 보기에서도 편집기처럼 쓰는 이동 키: 줄 안(h l ← → 0 ^ $ Home End), 단어(w b e),
+/// 다음 줄 첫 글자(Enter). 줄 이동 j/k 와 gg/G, 검색은 보기가 따로 처리한다
+fn view_motion(code: KeyCode) -> Option<Key> {
+    Some(match code {
+        KeyCode::Char(c @ ('h' | 'l' | '0' | '^' | '$' | 'w' | 'b' | 'e')) => Key::Char(c),
+        KeyCode::Left => Key::Left,
+        KeyCode::Right => Key::Right,
+        KeyCode::Home => Key::Home,
+        KeyCode::End => Key::End,
+        KeyCode::Enter => Key::Enter,
+        _ => return None,
+    })
 }
 
 /// 조합 키 없이 누른 ↑/↓ (휠 스크롤이 보내는 키. 사이에 그리지 않고 이어서 처리해도 된다)

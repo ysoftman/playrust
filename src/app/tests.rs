@@ -557,7 +557,7 @@ fn help_lines_fit_in_80_columns() {
     let mut app = fixture_app();
     app.open_lesson(1);
     assert!(
-        last(&app).starts_with("j/k move · ,r run"),
+        last(&app).starts_with("h/j/k/l move · ,r run"),
         "{}",
         last(&app)
     );
@@ -3208,4 +3208,218 @@ fn burst_takes_pending_arrows_and_holds_the_next_key() {
     let shifted = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
     let (held, left) = burst(&mut app, KeyCode::Down, vec![Event::Key(shifted)]);
     assert_eq!((held, left), (Some(shifted), 0));
+}
+
+/// 레슨 보기 화면에서 커서가 놓인 화면 칸
+fn view_cursor(app: &App) -> Position {
+    screen_cursor(app, 80, 24).1.expect("보기 커서")
+}
+
+#[test]
+fn lesson_view_h_l_move_by_char_within_the_line() {
+    // 설명 줄: "실패할 수 있는 작업은 Result<T, E> 를 돌려줍니다." (한글은 2칸, 마침표는 48칸째)
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    assert_eq!(view_cursor(&app), Position::new(0, 1));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(view_cursor(&app), Position::new(2, 1));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(view_cursor(&app), Position::new(4, 1));
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(view_cursor(&app), Position::new(2, 1));
+    // 줄 처음과 마지막 글자에서 멈춘다
+    for _ in 0..5 {
+        press(&mut app, KeyCode::Char('h'));
+    }
+    assert_eq!(view_cursor(&app), Position::new(0, 1));
+    for _ in 0..200 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    assert_eq!(view_cursor(&app), Position::new(48, 1));
+    // 마침표 앞 글자 "다" 는 46칸째부터 2칸
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(view_cursor(&app), Position::new(46, 1));
+    // ←/→ 도 같다
+    press(&mut app, KeyCode::Left);
+    assert_eq!(view_cursor(&app), Position::new(44, 1));
+    press(&mut app, KeyCode::Right);
+    assert_eq!(view_cursor(&app), Position::new(46, 1));
+    // 줄을 옮기면 그 줄 첫 칸으로 (빈 줄과 박스 테두리 줄에서는 좌우로 움직이지 않는다)
+    for row in [2, 3] {
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(view_cursor(&app), Position::new(0, row));
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(view_cursor(&app), Position::new(0, row));
+    }
+}
+
+#[test]
+fn lesson_view_h_l_stay_inside_the_example_box() {
+    // 예제 첫 줄 "use std::num::ParseIntError;" 는 박스 안쪽 2칸째부터 28글자
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    assert_eq!(view_cursor(&app), Position::new(2, 4));
+    press(&mut app, KeyCode::Char('h'));
+    assert_eq!(view_cursor(&app), Position::new(2, 4));
+    for _ in 0..200 {
+        press(&mut app, KeyCode::Char('l'));
+        draw(&app, 80, 24);
+    }
+    assert_eq!(view_cursor(&app), Position::new(29, 4));
+    // 그리지 않고 이어서 눌러도 같다
+    for _ in 0..25 {
+        press(&mut app, KeyCode::Char('h'));
+    }
+    assert_eq!(view_cursor(&app), Position::new(4, 4));
+    // 빈 줄에서는 움직이지 않고, 들여쓴 줄은 들여쓰기 칸부터 간다
+    press(&mut app, KeyCode::Char('j'));
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(view_cursor(&app), Position::new(2, 5));
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    press(&mut app, KeyCode::Char('l'));
+    assert_eq!(view_cursor(&app), Position::new(3, 7));
+    // 줄을 옮기기 전에 누른 l 은 옮긴 줄에 남지 않는다
+    press(&mut app, KeyCode::Char('l'));
+    press(&mut app, KeyCode::Char('k'));
+    assert_eq!(view_cursor(&app), Position::new(2, 6));
+}
+
+#[test]
+fn editing_starts_at_the_column_reached_with_l() {
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Char('j'));
+    }
+    for _ in 0..4 {
+        press(&mut app, KeyCode::Char('l'));
+    }
+    draw(&app, 80, 24);
+    leader(&mut app, 'e');
+    assert_eq!(app.editor().map(Editor::cursor), Some((0, 4)));
+    assert_eq!(view_cursor(&app), Position::new(6, 4));
+}
+
+#[test]
+fn lesson_help_mentions_h_l() {
+    assert!(
+        KEYS.contains("h j k l · 0 ^ $ · w b e · Enter · gg G move"),
+        "{KEYS}"
+    );
+    let mut app = fixture_app();
+    app.open_lesson(0);
+    let foot = render(&app, 80, 24);
+    assert!(foot.contains("h/j/k/l move · ,r run"), "{foot}");
+}
+
+fn press_all(app: &mut App, keys: &str) {
+    for c in keys.chars() {
+        press(app, KeyCode::Char(c));
+    }
+}
+
+#[test]
+fn lesson_view_line_motions_match_the_editor() {
+    // 예제 첫 줄 "use std::num::ParseIntError;" (박스 안쪽 2칸째부터 28글자, 화면 4행)
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    press_all(&mut app, "jjj$");
+    assert_eq!(view_cursor(&app), Position::new(29, 4));
+    press_all(&mut app, "0");
+    assert_eq!(view_cursor(&app), Position::new(2, 4));
+    press(&mut app, KeyCode::End);
+    assert_eq!(view_cursor(&app), Position::new(29, 4));
+    press(&mut app, KeyCode::Home);
+    assert_eq!(view_cursor(&app), Position::new(2, 4));
+    // 들여쓴 줄 "    let n = text.parse::<i32>()?;" (화면 7행): ^ 는 첫 글자, 0 은 줄 처음
+    press_all(&mut app, "jjj$");
+    assert_eq!(view_cursor(&app), Position::new(34, 7));
+    press_all(&mut app, "^");
+    assert_eq!(view_cursor(&app), Position::new(6, 7));
+    press_all(&mut app, "0");
+    assert_eq!(view_cursor(&app), Position::new(2, 7));
+    // Enter 는 다음 줄의 첫 글자 ("    Ok(n * 2)")
+    press_all(&mut app, "$");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(view_cursor(&app), Position::new(6, 8));
+    // 설명 줄은 글 처음(0칸)부터 마침표(48칸)까지
+    press_all(&mut app, "gg$");
+    assert_eq!(view_cursor(&app), Position::new(48, 1));
+    press_all(&mut app, "0");
+    assert_eq!(view_cursor(&app), Position::new(0, 1));
+}
+
+#[test]
+fn lesson_view_word_motions_match_the_editor() {
+    // "use std::num::ParseIntError;": use(2) std(6) ::(9) num(11) ...
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    press_all(&mut app, "jjjw");
+    assert_eq!(view_cursor(&app), Position::new(6, 4));
+    press_all(&mut app, "w");
+    assert_eq!(view_cursor(&app), Position::new(9, 4));
+    press_all(&mut app, "e");
+    assert_eq!(view_cursor(&app), Position::new(10, 4));
+    press_all(&mut app, "b");
+    assert_eq!(view_cursor(&app), Position::new(9, 4));
+    press_all(&mut app, "b");
+    assert_eq!(view_cursor(&app), Position::new(6, 4));
+    // 줄 끝에서 w 는 다음 줄로 (빈 줄에 멈춘 뒤 그다음 줄의 첫 단어), b 는 되돌아온다
+    press_all(&mut app, "$w");
+    assert_eq!(view_cursor(&app), Position::new(2, 5));
+    press_all(&mut app, "w");
+    assert_eq!(view_cursor(&app), Position::new(2, 6));
+    press_all(&mut app, "bb");
+    assert_eq!(view_cursor(&app), Position::new(29, 4));
+    // 설명 줄의 한글 단어: "실패할 수 있는 ..." 에서 w 는 "수"(7칸)
+    press_all(&mut app, "ggw");
+    assert_eq!(view_cursor(&app), Position::new(7, 1));
+    // 옮긴 자리에서 편집을 시작한다
+    press_all(&mut app, "jjjw");
+    draw(&app, 80, 24);
+    leader(&mut app, 'e');
+    assert_eq!(app.editor().map(Editor::cursor), Some((0, 4)));
+}
+
+#[test]
+fn lesson_view_word_motion_scrolls_the_view() {
+    // 80x8 이면 본문 6줄: w 로 화면 밖 줄에 가면 화면이 따라가고 마지막 줄에서 멈춘다
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    for _ in 0..300 {
+        press_all(&mut app, "w");
+        let at = screen_cursor(&app, 80, 8).1.expect("보기 커서");
+        assert!((1..7).contains(&at.y), "{at:?}");
+    }
+    assert_eq!(app.cursor_row.get(), app.last_row.get());
+    assert!(app.scroll.get() > 0);
+    for _ in 0..300 {
+        press_all(&mut app, "b");
+        draw(&app, 80, 8);
+    }
+    assert_eq!(view_cursor(&app), Position::new(0, 1));
+    assert_eq!(app.scroll.get(), 0);
+}
+
+#[test]
+fn lesson_view_motions_render_on_any_size() {
+    // 스모크: 실제 레슨 전부, 모든 크기에서 이동 키를 눌러도 화면 안에 그려진다
+    for (w, h) in SIZES {
+        let mut app = real_app();
+        for i in 0..app.lessons.len() {
+            app.open_lesson(i);
+            render(&app, w, h);
+            for keys in ["w", "$", "e", "b", "0", "^", "G$", "wwww", "bbbb", "l", "h"] {
+                press_all(&mut app, keys);
+                press(&mut app, KeyCode::Enter);
+                render(&app, w, h);
+                assert!(app.cursor_row.get() <= app.last_row.get(), "{w}x{h} {keys}");
+            }
+        }
+    }
 }

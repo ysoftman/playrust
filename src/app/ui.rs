@@ -26,9 +26,10 @@ use super::{App, Output, Popup, Screen, Scroll, Status};
 /// 두 칸 들여 시작하는 줄(이름·참고)이 항목 하나의 시작이고, 항목 사이에는 구분선을 긋는다
 pub(super) const KEYS: &str = "\
 Screens
-  Lesson    j/k gg G move · ^E/^Y scroll · PgUp/PgDn ^F/^B ^D/^U page
-            / search · n/N next/prev · Esc clear · ,r run · ,e edit
-            ,R reset to original · ^O quiz (resumes) · q quit
+  Lesson    h j k l · 0 ^ $ · w b e · Enter · gg G move · ^E/^Y scroll
+            PgUp/PgDn ^F/^B ^D/^U page · / search · n/N next/prev
+            Esc clear · ,r run · ,e edit · ,R reset to original
+            ^O quiz (resumes) · q quit
   Editing   vim keys in the Example box (Enter too) · ,r run (NORMAL)
             PgUp/PgDn output · ^F/^B ^D/^U cursor · ^O done + rustfmt
   Quiz      type into the blank (INSERT) · Esc → NORMAL · Enter check
@@ -374,7 +375,7 @@ fn lesson_ui(frame: &mut Frame, app: &App) {
             let keys = if app.modified() {
                 ",r run · ,e edit · ,R reset"
             } else {
-                "j/k move · ,r run · ,e edit"
+                "h/j/k/l move · ,r run · ,e edit"
             };
             // 퀴즈를 풀다 왔으면 ^O 로 돌아갈 수 있다고 알린다
             let quiz = if app.paused == Some(app.lesson) {
@@ -491,6 +492,43 @@ fn lesson_ui(frame: &mut Frame, app: &App) {
         }
     }
     // 보기 커서 줄은 nvim 의 CursorLine 처럼 바탕을 칠하고, 커서가 놓인 일치는 지금 일치로 칠한다
+    // 보기 커서 이동 키 (h l 0 ^ $ w b e Enter): 그려진 페이지의 줄들을 편집기에 넣어 같은 이동을
+    // 하고 커서 자리만 받아 온다. 설명 줄은 글 폭, 예제 줄은 박스 안쪽이 한 줄이고, 빈 줄과 박스
+    // 테두리 줄은 글자 없는 줄이다. 다른 줄로 가면 화면이 따라간다
+    let moves = app.moves.take();
+    if editor.is_none() && !moves.is_empty() {
+        let rows: Vec<_> = (0..total)
+            .map(|y| {
+                let area = if y < concept_h {
+                    Rect::new(0, y, text_w, 1)
+                } else if (inner.top()..inner.bottom()).contains(&y) {
+                    Rect::new(inner.x, y, inner.width, 1)
+                } else {
+                    Rect::ZERO
+                };
+                row_cells(&page, area, y)
+            })
+            .collect();
+        let text: Vec<String> = rows
+            .iter()
+            .map(|cells| cells.iter().map(|&(.., c)| c).collect())
+            .collect();
+        let row = usize::from(app.cursor_row.get());
+        let col = app.cursor_x.get().map_or(0, |x| {
+            rows[row]
+                .partition_point(|&(stop, ..)| stop <= x)
+                .saturating_sub(1)
+        });
+        let mut motion = Editor::new(&text.join("\n"), true, Mode::Normal);
+        motion.set_cursor(row, col);
+        for key in moves {
+            motion.key(key);
+        }
+        let (row, col) = motion.cursor();
+        app.cursor_row.set(to_u16(row));
+        app.cursor_x.set(rows[row].get(col).map(|&(x, ..)| x));
+        offset = follow(offset, to_u16(row), main.height).min(max);
+    }
     let cursor_row = editor.is_none().then(|| app.cursor_row.get());
     let cursor_x = app.cursor_x.get().filter(|_| editor.is_none());
     if let Some(row) = cursor_row {
@@ -595,23 +633,30 @@ fn bottom_message(frame: &mut Frame, text: String) {
     frame.render_widget(Line::from(text).fg(RED), bottom);
 }
 
+/// page 의 y 줄에서 area 폭 안에 그려진 글자마다 (시작 x, 칸 수, 글자). 두 칸 글자 뒤의 빈 칸은
+/// 건너뛰고, 줄 끝 뒤 빈 칸은 글자가 아니므로 버린다
+fn row_cells(page: &Buffer, area: Rect, y: u16) -> Vec<(u16, u16, char)> {
+    let mut cells = Vec::new();
+    let mut x = area.left();
+    while x < area.right() {
+        let c = page[(x, y)].symbol().chars().next().unwrap_or(' ');
+        let w = to_u16(char_width(c).max(1));
+        cells.push((x, w, c));
+        x = x.saturating_add(w);
+    }
+    while cells.last().is_some_and(|&(_, _, c)| c == ' ') {
+        cells.pop();
+    }
+    cells
+}
+
 /// page 의 area 안에서 query 와 같은 글자가 이어진 칸 (줄, 시작 x, 끝 x). 화면에 보이는 그대로
-/// 줄마다 찾으므로 접힌 자리를 넘는 일치는 찾지 않는다. 두 칸 글자 뒤의 빈 칸은 건너뛰고,
-/// 줄 끝 뒤 빈 칸은 글자가 아니므로 버린다 (공백이 든 검색어가 줄 끝과 일치하지 않게)
+/// 줄마다 찾으므로 접힌 자리를 넘는 일치는 찾지 않는다. 줄 끝 뒤 빈 칸은 글자로 치지 않아
+/// 공백이 든 검색어가 줄 끝과 일치하지 않는다
 fn find_cells(page: &Buffer, area: Rect, query: &[char]) -> Vec<(u16, u16, u16)> {
     let mut hits = Vec::new();
     for y in area.top()..area.bottom() {
-        let mut cells = Vec::new();
-        let mut x = area.left();
-        while x < area.right() {
-            let c = page[(x, y)].symbol().chars().next().unwrap_or(' ');
-            let w = to_u16(char_width(c).max(1));
-            cells.push((x, w, c));
-            x = x.saturating_add(w);
-        }
-        while cells.last().is_some_and(|&(_, _, c)| c == ' ') {
-            cells.pop();
-        }
+        let cells = row_cells(page, area, y);
         let chars: Vec<char> = cells.iter().map(|&(.., c)| c).collect();
         for i in find_all(&chars, query) {
             let (last, w, _) = cells[i + query.len() - 1];

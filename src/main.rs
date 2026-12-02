@@ -3,13 +3,14 @@ mod app;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use app::App;
 use playrust::progress::Progress;
 use playrust::{LESSONS_DIR, load_lessons, run_code};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::cursor::SetCursorStyle;
-use ratatui::crossterm::event::{self, Event, KeyEventKind};
+use ratatui::crossterm::event::{self, Event, KeyEvent, KeyEventKind};
 use ratatui::crossterm::execute;
 
 /// 진행 기록이 바뀔 때마다 바로 파일에 쓴다 (터미널이 닫혀 끝나도 남게).
@@ -37,6 +38,8 @@ impl Recorder {
 
 fn run(terminal: &mut DefaultTerminal, app: &mut App, recorder: &mut Recorder) -> io::Result<()> {
     let mut cursor = SetCursorStyle::DefaultUserShape;
+    // 밀린 ↑/↓ 를 묶어 처리하다 만난 다른 키 (화면을 그린 뒤에 처리한다)
+    let mut held: Option<KeyEvent> = None;
     while !app.quitting() {
         terminal.draw(|frame| app::ui(frame, app))?;
         // vim 처럼 Normal 은 블록, Insert 는 막대 커서
@@ -48,12 +51,24 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, recorder: &mut Recorder) -
         if let Some(code) = app.pending_run() {
             let output = run_code(code);
             app.finish_run(output);
-        } else if let Event::Key(key) = event::read()?
-            && key.kind == KeyEventKind::Press
-        {
-            app.on_key(key);
-            recorder.record(app.progress());
+            continue;
         }
+        let key = match held.take() {
+            Some(key) => key,
+            None => match event::read()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => key,
+                _ => continue,
+            },
+        };
+        // 이미 와 있는 이벤트만 (기다리지 않는다)
+        held = app.on_burst(key, || {
+            if event::poll(Duration::ZERO)? {
+                event::read().map(Some)
+            } else {
+                Ok(None)
+            }
+        })?;
+        recorder.record(app.progress());
     }
     Ok(())
 }

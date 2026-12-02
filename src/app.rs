@@ -8,23 +8,34 @@ mod text;
 mod ui;
 
 use std::cell::Cell;
+use std::io;
 
 use playrust::progress::Progress;
 use playrust::vim::{Editor, Key, Mode};
 use playrust::{Lesson, Quiz, RunOutput, fill_blanks, format_code, is_correct};
 use ratatui::crossterm::cursor::SetCursorStyle;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use text::{find_all, follow};
 
 pub use ui::ui;
 
 /// 스크롤 위치와, 렌더가 알려 주는 보이는 줄 수 (한 화면 넘기기에 쓴다)
-#[derive(Default)]
 struct Scroll {
     offset: Cell<u16>,
     height: Cell<u16>,
-    // 렌더가 알려 주는 가장 아래 위치 (^E 가 끝에서 더 내려가지 않게)
+    // 렌더가 알려 주는 가장 아래 위치 (^E 와 한 줄 스크롤이 끝에서 더 내려가지 않게).
+    // 그리기 전에는 제한이 없다
     max: Cell<u16>,
+}
+
+impl Default for Scroll {
+    fn default() -> Self {
+        Self {
+            offset: Cell::default(),
+            height: Cell::default(),
+            max: Cell::new(u16::MAX),
+        }
+    }
 }
 
 impl Scroll {
@@ -38,6 +49,13 @@ impl Scroll {
 
     fn by(&self, delta: i16) {
         self.set(self.get().saturating_add_signed(delta));
+    }
+
+    /// 한 줄씩 옮기되 끝에서 멈춘다. 렌더가 보정하기를 기다리지 않아, 사이에 그리지 않고
+    /// 이어서 눌러도 (`App::on_burst`) 끝을 지나친 만큼 되돌아오는 키를 먹지 않는다
+    fn line(&self, delta: i16) {
+        self.by(delta);
+        self.set(self.get().min(self.max.get()));
     }
 
     /// vim 처럼 한 화면은 두 줄 겹치게, 반 화면은 절반 (최소 1줄)
@@ -192,6 +210,8 @@ pub struct App {
     view_lines: Cell<(usize, usize)>,
     // 레슨 보기 커서의 페이지 줄 (j/k 로 움직이고 화면이 따라간다. 렌더가 내용 끝으로 자른다)
     cursor_row: Cell<u16>,
+    // 렌더가 알려 주는 페이지의 마지막 줄 (j/k 가 끝에서 멈추게. 그리기 전에는 제한이 없다)
+    last_row: Cell<u16>,
     // 레슨 보기 커서의 칸 (n/N 으로 간 일치의 첫 칸, 줄을 옮기면 None 이고 줄 첫 칸에 그린다)
     cursor_x: Cell<Option<u16>>,
     // 보기 커서가 놓인 예제 (줄, 그 접힌 줄의 첫 글자). 예제 박스 안일 때만이고 편집을 여기서 시작한다
@@ -240,6 +260,7 @@ impl App {
             scroll: Scroll::default(),
             view_lines: Cell::new((0, 0)),
             cursor_row: Cell::new(0),
+            last_row: Cell::new(u16::MAX),
             cursor_x: Cell::new(None),
             cursor_line: Cell::new(None),
             panel_scroll: Scroll::default(),
@@ -374,6 +395,32 @@ impl App {
 
     pub fn finish_run(&mut self, run: RunOutput) {
         self.output = Some(Output::Done(run));
+    }
+
+    /// 키 하나를 처리하고, 그 키가 ↑/↓ 면 이미 와 있는 ↑/↓ 도 이어서 처리한다.
+    /// 마우스 휠은 터미널이 ↑/↓ 수백 개로 바꿔 보내는데, 키마다 그리면 밀린 키를 다 그릴 때까지
+    /// 다음 키가 한참 기다린다. pending 은 이미 와 있는 다음 이벤트 (없으면 None).
+    /// ↑/↓ 가 아닌 키는 렌더가 보정한 상태를 보므로 처리하지 않고 돌려준다 (그린 뒤에 처리).
+    /// 화면 크기 변경 등 다른 이벤트를 만나면 거기서 멈춘다
+    pub fn on_burst(
+        &mut self,
+        key: KeyEvent,
+        mut pending: impl FnMut() -> io::Result<Option<Event>>,
+    ) -> io::Result<Option<KeyEvent>> {
+        self.on_key(key);
+        if !is_arrow(key) {
+            return Ok(None);
+        }
+        while let Some(Event::Key(next)) = pending()? {
+            if next.kind != KeyEventKind::Press {
+                break;
+            }
+            if !is_arrow(next) {
+                return Ok(Some(next));
+            }
+            self.on_key(next);
+        }
+        Ok(None)
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {
@@ -603,8 +650,8 @@ impl App {
         }
         match code {
             KeyCode::Char('?' | 'q') | KeyCode::Esc | KeyCode::Enter => self.popup = None,
-            KeyCode::Up | KeyCode::Char('k') => self.keys_scroll.by(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.keys_scroll.by(1),
+            KeyCode::Up | KeyCode::Char('k') => self.keys_scroll.line(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.keys_scroll.line(1),
             _ => {}
         }
     }
@@ -659,14 +706,15 @@ impl App {
         true
     }
 
-    /// 레슨 보기 커서를 delta 줄 옮기고 화면 밖으로 나가면 화면이 따라간다
-    /// (내용 끝은 렌더가 자른다)
+    /// 레슨 보기 커서를 delta 줄 옮기고 화면 밖으로 나가면 화면이 따라간다.
+    /// 내용 끝에서 멈춘다 (렌더와 같은 보정이라, 사이에 그리지 않고 이어서 눌러도 같다)
     fn move_cursor(&mut self, delta: i16) {
         let row = self.cursor_row.get().saturating_add_signed(delta);
+        let row = row.min(self.last_row.get());
         self.cursor_row.set(row);
         self.cursor_x.set(None);
-        self.scroll
-            .set(follow(self.scroll.get(), row, self.scroll.height.get()));
+        let top = follow(self.scroll.get(), row, self.scroll.height.get());
+        self.scroll.set(top.min(self.scroll.max.get()));
     }
 
     /// 화면을 바꾸지 않고 레슨 화면의 예제 박스 안에서 편집을 시작한다 (수정본이 있으면 이어서).
@@ -795,7 +843,7 @@ impl App {
 
     fn scroll_code(&mut self, delta: i16) {
         self.quiz.follow = false;
-        self.quiz_scroll.by(delta);
+        self.quiz_scroll.line(delta);
     }
 
     /// 화면 스크롤과 실행 출력을 처음 상태로
@@ -894,6 +942,13 @@ impl App {
             None => SetCursorStyle::DefaultUserShape,
         }
     }
+}
+
+/// 조합 키 없이 누른 ↑/↓ (휠 스크롤이 보내는 키. 사이에 그리지 않고 이어서 처리해도 된다)
+fn is_arrow(key: KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        && key.modifiers.is_empty()
+        && matches!(key.code, KeyCode::Up | KeyCode::Down)
 }
 
 /// 편집기에 넘길 키 (Press 만, ^W 밖의 Ctrl/Alt 조합은 앱 몫이라 None)

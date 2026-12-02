@@ -3066,3 +3066,146 @@ fn review_fixes_lesson_view() {
     type_str(&mut app, "gg");
     assert_eq!(app.pick, 0);
 }
+
+/// 휠 스크롤은 터미널이 ↑/↓ 수백 개로 보낸다. 메인 루프는 밀린 ↑/↓ 를 사이에 그리지 않고
+/// 한꺼번에 처리하므로, 끝을 지나쳤다 되돌아와도 키마다 그린 것과 같은 화면이어야 한다
+#[test]
+fn arrow_burst_matches_drawing_every_key() {
+    type Setup = fn(&mut App);
+    let setups: [(&str, Setup); 5] = [
+        ("lesson", |app| app.open_lesson(2)),
+        ("lesson output", |app| {
+            app.open_lesson(2);
+            app.output = Some(fake_output(true));
+        }),
+        ("keys popup", |app| {
+            app.open_lesson(0);
+            question(app);
+        }),
+        ("lessons popup", |app| {
+            app.open_lesson(0);
+            ctrl(app, 'l');
+        }),
+        ("quiz", |app| {
+            app.open_lesson(1);
+            ctrl(app, 'o');
+            press(app, KeyCode::Esc);
+        }),
+    ];
+    // 끝(처음)을 지나쳤다가 방향을 바꾸는 순서들
+    let bursts: [&[(KeyCode, usize)]; 4] = [
+        &[(KeyCode::Down, 60), (KeyCode::Up, 3)],
+        &[(KeyCode::Down, 60), (KeyCode::Up, 3), (KeyCode::Down, 1)],
+        &[(KeyCode::Up, 5), (KeyCode::Down, 2)],
+        &[(KeyCode::Down, 60), (KeyCode::Up, 70), (KeyCode::Down, 4)],
+    ];
+    for (name, setup) in setups {
+        for (w, h) in SIZES {
+            for (n, keys) in bursts.into_iter().enumerate() {
+                let (mut each, mut burst) = (fixture_app(), fixture_app());
+                setup(&mut each);
+                setup(&mut burst);
+                draw(&each, w, h);
+                draw(&burst, w, h);
+                for &(code, times) in keys {
+                    for _ in 0..times {
+                        press(&mut each, code);
+                        draw(&each, w, h);
+                        press(&mut burst, code);
+                    }
+                }
+                assert_eq!(
+                    screen_cursor(&burst, w, h),
+                    screen_cursor(&each, w, h),
+                    "{name} {w}x{h} burst {n}"
+                );
+            }
+        }
+    }
+}
+
+/// 예제 편집 중에는 화면이 커서를 따라간 자리가 지나온 길에 달려 있어 (끝까지 내려갔다 올라오면
+/// 화면은 아래에 남는다) 묶어 처리한 화면은 보이는 범위가 다를 수 있다. 커서 자리는 같고 보여야 한다
+#[test]
+fn arrow_burst_keeps_the_editing_cursor() {
+    for (w, h) in [(80, 24), (40, 12)] {
+        let (mut each, mut burst) = (fixture_app(), fixture_app());
+        for app in [&mut each, &mut burst] {
+            app.open_lesson(2);
+            leader(app, 'e');
+            draw(app, w, h);
+        }
+        for (code, times) in [(KeyCode::Down, 60), (KeyCode::Up, 3), (KeyCode::Down, 1)] {
+            for _ in 0..times {
+                press(&mut each, code);
+                draw(&each, w, h);
+                press(&mut burst, code);
+            }
+        }
+        let cursor = |app: &App| app.editor().map(Editor::cursor);
+        assert_eq!(cursor(&burst), cursor(&each), "{w}x{h}");
+        assert!(cursor(&burst).is_some_and(|(row, _)| row > 0), "{w}x{h}");
+        let (_, at) = screen_cursor(&burst, w, h);
+        assert!(at.is_some_and(|at| (1..h - 1).contains(&at.y)), "{w}x{h}");
+    }
+}
+
+fn plain(code: KeyCode) -> Event {
+    Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+/// on_burst 에 events 를 차례로 넘겨 (남겨 둔 키, 읽지 않은 이벤트 수) 를 돌려준다
+fn burst(app: &mut App, first: KeyCode, events: Vec<Event>) -> (Option<KeyEvent>, usize) {
+    let mut events = std::collections::VecDeque::from(events);
+    let held = app
+        .on_burst(KeyEvent::new(first, KeyModifiers::NONE), || {
+            Ok(events.pop_front())
+        })
+        .unwrap();
+    (held, events.len())
+}
+
+#[test]
+fn burst_takes_pending_arrows_and_holds_the_next_key() {
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    draw(&app, 80, 24);
+    // 밀린 ↓ 는 모두 처리하고, 다른 키는 그리고 난 뒤에 처리하게 남긴다 (그 뒤 이벤트는 읽지 않는다)
+    let events = vec![
+        plain(KeyCode::Down),
+        plain(KeyCode::Down),
+        plain(KeyCode::Char('q')),
+        plain(KeyCode::Down),
+    ];
+    let (held, left) = burst(&mut app, KeyCode::Down, events);
+    assert_eq!(app.cursor_row.get(), 3);
+    assert_eq!(held.map(|key| key.code), Some(KeyCode::Char('q')));
+    assert_eq!(left, 1);
+    assert_eq!(app.popup, None);
+
+    // 화면 크기가 바뀌면 다시 그린 뒤에 이어 간다
+    let events = vec![Event::Resize(40, 12), plain(KeyCode::Down)];
+    let (held, left) = burst(&mut app, KeyCode::Up, events);
+    assert_eq!(app.cursor_row.get(), 2);
+    assert_eq!((held, left), (None, 1));
+
+    // ↑/↓ 가 아닌 키는 밀린 이벤트를 읽지 않는다 (키마다 그린다)
+    let (held, left) = burst(&mut app, KeyCode::Char('q'), vec![plain(KeyCode::Down)]);
+    assert_eq!(app.popup, Some(Popup::Quit));
+    assert_eq!((held, left), (None, 1));
+
+    // 뗀 키와 조합 키는 묶지 않는다
+    let mut app = fixture_app();
+    app.open_lesson(2);
+    let release = Event::Key(KeyEvent::new_with_kind(
+        KeyCode::Down,
+        KeyModifiers::NONE,
+        KeyEventKind::Release,
+    ));
+    let (held, left) = burst(&mut app, KeyCode::Down, vec![release, plain(KeyCode::Down)]);
+    assert_eq!(app.cursor_row.get(), 1);
+    assert_eq!((held, left), (None, 1));
+    let shifted = KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT);
+    let (held, left) = burst(&mut app, KeyCode::Down, vec![Event::Key(shifted)]);
+    assert_eq!((held, left), (Some(shifted), 0));
+}

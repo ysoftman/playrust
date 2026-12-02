@@ -203,7 +203,9 @@ fn render_scrolled(
     let rows = to_u16(lines.len());
     let inner_h = block.inner(area).height;
     scroll.height.set(inner_h);
-    let offset = scroll.get().min(rows.saturating_sub(inner_h));
+    let max = rows.saturating_sub(inner_h);
+    scroll.max.set(max);
+    let offset = scroll.get().min(max);
     scroll.set(offset);
     let block = if rows > inner_h {
         block.title_top(Line::from(hint).right_aligned())
@@ -430,6 +432,7 @@ fn lesson_ui(frame: &mut Frame, app: &App) {
     let max = total.saturating_sub(main.height);
     app.scroll.height.set(main.height);
     app.scroll.max.set(max);
+    app.last_row.set(total.saturating_sub(1));
     let mut offset = app.scroll.get().min(max);
     // 편집 중에는 커서 줄이 늘 보이게 페이지를 옮긴다. 화면 밖 첫 줄·끝 줄로 가면 박스 테두리까지
     if let Some((k, y, _)) = cursor

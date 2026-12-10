@@ -1,0 +1,100 @@
+title = "char, String, str"
+summary = "글자 하나 char, 소유하는 String, 빌려 보는 &str 과 그 대상 str, 크기와 서로 바꾸기"
+concept = '''
+글자와 문자열을 다루는 타입은 세 가지입니다. 이름은 비슷하지만 하는 일이 다릅니다.
+
+- `char`: 글자 하나입니다. 작은따옴표로 `'a'`, `'가'` 처럼 씁니다. 영문이든 한글이든 항상 4바이트 고정 크기라서 스택에 바로 담기고 Copy 타입입니다.
+- `String`: 글자들을 소유하는 문자열입니다. 데이터는 힙에 있고 `push(글자)` 로 char 하나를, `push_str(문자열)` 로 문자열을 덧붙여 늘릴 수 있습니다. 스코프를 벗어나면 메모리가 해제됩니다.
+- `str`: 메모리 어딘가에 있는 UTF-8 바이트들 그 자체입니다. 값마다 길이가 달라 컴파일 시점에 크기를 알 수 없으므로 `str` 타입 변수는 만들 수 없고, 항상 참조인 `&str` 로 다룹니다.
+
+`&str` 은 str 을 빌려 보는 참조로, 시작 위치(포인터)와 바이트 길이만 가집니다. 문자열 리터럴 `"hello"` 는 실행 파일 안에 들어 있는 str 을 가리키는 `&str` 이고, String 을 빌린 `&s` 나 슬라이스 `&s[0..3]` 도 `&str` 로 쓸 수 있습니다. 그래서 코드에서 실제로 쓰는 것은 `String` 과 `&str` 이고, `str` 은 `&str` 이 가리키는 대상이라고 이해하면 됩니다.
+
+저장 방식도 다릅니다. String 과 str 은 글자를 UTF-8 로 저장해 영문은 1바이트, 한글은 3바이트를 씁니다. char 는 어떤 글자든 4바이트입니다. `size_of::<타입>()` 으로 타입의 크기를 바이트 단위로 확인할 수 있는데, 64비트 컴퓨터에서 `String` 은 포인터, 길이, 용량(늘릴 수 있는 여유 공간)으로 24바이트, `&str` 은 포인터와 길이로 16바이트입니다. String 에만 용량이 있는 것은 String 만 늘어날 수 있기 때문입니다.
+
+서로 바꾸는 방법
+- `&str` → `String`: `String::from("hi")` 또는 `"hi".to_string()`. 데이터를 힙에 새로 복사합니다.
+- `String` → `&str`: `s.as_str()` 또는 `&s`. 복사 없이 빌려 볼 뿐입니다.
+- `char` → `String`: `c.to_string()`, 이미 있는 String 에는 `s.push(c)`.
+- 문자열 → `char`: `s.chars()` 로 한 글자씩 꺼냅니다.
+
+어느 것을 쓸지 고르는 기준은 이렇습니다. 문자열을 읽기만 하는 함수 매개변수는 `&str`, 문자열을 갖고 있거나 고쳐야 하면 `String`, 글자 하나면 `char` 를 씁니다. `'a'` 와 `"a"` 는 다른 타입(char 와 &str)이라서 `s.push("a")` 나 `s.push_str('a')` 는 컴파일 에러입니다.
+'''
+example = '''
+fn count_char(text: &str, target: char) -> usize {
+    let mut n = 0;
+    for c in text.chars() {
+        if c == target {
+            n += 1;
+        }
+    }
+    n
+}
+
+fn main() {
+    let c: char = '나'; // 글자 하나는 char, 작은따옴표
+    let lit: &str = "바"; // 문자열 리터럴은 &str, 큰따옴표
+
+    let mut s: String = String::from(lit); // &str -> String
+    s.push(c); // char 하나 덧붙이기
+    s.push_str("나"); // &str 덧붙이기
+    println!("{s}");
+
+    let view: &str = s.as_str(); // String -> &str (&s 도 된다)
+    println!("바이트: {}, 글자: {}", view.len(), view.chars().count());
+    println!("'{c}' 개수: {}", count_char(&s, c));
+
+    // size_of::<타입>() 은 타입의 크기 (바이트, 64비트 기준)
+    println!("char: {}", size_of::<char>()); // 어떤 글자든 4
+    println!("'{c}' 의 UTF-8: {}", c.len_utf8()); // String 안의 한글은 3
+    println!("String: {}", size_of::<String>()); // 포인터·길이·용량
+    println!("&str: {}", size_of::<&str>()); // 포인터·길이
+
+    let one: String = c.to_string(); // char -> String
+    println!("{one}");
+}
+'''
+
+[[quiz]]
+prompt = "각 변수에 맞는 타입을 쓰세요"
+code = '''
+fn main() {
+    let c: ___ = '가';
+    let lit: ___ = "가나";
+    let owned: ___ = lit.to_string();
+    println!("{c} {lit} {owned}");
+}
+'''
+answers = ["char", "&str", "String"]
+hint = "작은따옴표는 글자 하나, 큰따옴표 리터럴은 빌려 보는 문자열, to_string() 은 소유하는 문자열을 만듭니다"
+explanation = "'가' 는 char, 문자열 리터럴 \"가나\" 는 &str, to_string() 은 데이터를 힙에 복사해 소유하는 String 을 돌려줍니다. str 은 크기를 알 수 없어 변수 타입으로 쓸 수 없고 항상 &str 로 씁니다."
+
+[[quiz]]
+prompt = "s 가 abcde 가 되도록 push 에는 글자 c 를, push_str 에는 문자열 de 를 넣으세요"
+code = '''
+fn main() {
+    let mut s = String::from("ab");
+    s.push(___);
+    s.push_str(___);
+    println!("{s}");
+}
+'''
+answers = ["'c'", '"de"']
+hint = "push 는 char 를, push_str 은 &str 을 받습니다. 따옴표 종류로 구분합니다"
+explanation = "push 는 char 하나를 받으므로 작은따옴표 'c', push_str 은 &str 을 받으므로 큰따옴표 \"de\" 를 씁니다. 따옴표를 바꿔 쓰면 타입이 맞지 않아 컴파일 에러가 납니다."
+
+[[quiz]]
+prompt = "String 을 &str 로 빌려 보고, 글자 수를 세고, char 를 String 으로 바꾸세요"
+code = '''
+fn main() {
+    let owned = String::from("안녕");
+    let view: &str = owned.___();
+    println!("{view}: {}글자", view.___().count());
+
+    let c = '!';
+    let s: String = c.___();
+    println!("{s}");
+}
+'''
+answers = ["as_str", "chars", "to_string"]
+hint = "String 을 &str 로 보는 메서드, 한 글자씩 순회하는 메서드, 문자열로 바꾸는 메서드"
+explanation = "as_str() 은 복사 없이 String 을 &str 로 빌려 보고, chars().count() 는 바이트가 아닌 글자 수(2)를 셉니다. to_string() 은 char 를 새 String 으로 만듭니다."

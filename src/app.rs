@@ -1,6 +1,8 @@
 //! TUI 앱 상태와 키 처리 (바이너리 전용 모듈, lib 에는 없음).
-//! 화면 그리기는 `ui`, 색과 블록 모양은 `style`, 2칸 문자 폭·줄바꿈 계산은 `text`.
+//! 화면 그리기는 `ui`, 색과 블록 모양은 `style`, 2칸 문자 폭·줄바꿈 계산은 `text`,
+//! 오른쪽 아래 로고 애니메이션은 `logo`.
 
+mod logo;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -9,6 +11,7 @@ mod ui;
 
 use std::cell::Cell;
 use std::io;
+use std::time::{Duration, Instant};
 
 use playrust::progress::Progress;
 use playrust::vim::{Editor, Key, Mode};
@@ -248,6 +251,10 @@ pub struct App {
     format: fn(&str) -> Result<String, String>,
     // 마지막 편집 마침에서 포맷하지 못한 이유 (다음 키까지 하단 줄에 알린다)
     format_error: Option<String>,
+    // 로고 애니메이션을 켠 시각 (None 이면 끔: 테스트 화면이 시각에 따라 바뀌지 않게 기본은 끈다)
+    logo: Option<Instant>,
+    // 마지막으로 그린 화면에 로고 무대가 있었다 (있으면 키가 없어도 프레임마다 다시 그린다)
+    animating: Cell<bool>,
     quit: bool,
 }
 
@@ -284,6 +291,8 @@ impl App {
             not_found: Cell::new(false),
             format: format_code,
             format_error: None,
+            logo: None,
+            animating: Cell::new(false),
             quit: false,
         }
     }
@@ -322,6 +331,16 @@ impl App {
 
     pub fn quitting(&self) -> bool {
         self.quit
+    }
+
+    /// 넓은 화면에서 본문 오른쪽 아래에 PLAY RUST 로고 애니메이션을 되풀이한다
+    pub fn start_logo(&mut self) {
+        self.logo = Some(Instant::now());
+    }
+
+    /// 로고가 보이면 다음 프레임까지 키를 기다릴 시간. 안 보이면 None (키가 올 때만 그린다)
+    pub fn frame_wait(&self) -> Option<Duration> {
+        self.animating.get().then_some(logo::FRAME)
     }
 
     fn current(&self) -> &Lesson {

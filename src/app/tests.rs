@@ -3423,3 +3423,72 @@ fn lesson_view_motions_render_on_any_size() {
         }
     }
 }
+
+/// 로고 무대 칸: 비었거나 점자(벌)이거나 로고 아래 문구 글자
+fn stage_cell(symbol: &str) -> bool {
+    symbol.chars().all(|c| {
+        c == ' ' || ('\u{2800}'..='\u{28ff}').contains(&c) || "read · run · quiz".contains(c)
+    })
+}
+
+#[test]
+fn logo_stage_sits_beside_the_bottom_panel_on_wide_screens() {
+    let mut app = fixture_app();
+    app.start(Some(0));
+    // 켜지 않으면(테스트 기본) 넓은 화면에서도 무대가 없고 키가 올 때만 그린다
+    let buf = buffer(&app, 140, 40);
+    assert_eq!(find_in_row(&buf, find(&buf, "Example").1, "┐"), Some(139));
+    assert_eq!(app.frame_wait(), None);
+
+    // 로고가 다 모인 시각으로 켠다
+    app.logo = Instant::now().checked_sub(Duration::from_millis(3500));
+    assert!(app.logo.is_some());
+    let buf = buffer(&app, 140, 40);
+    assert_eq!(app.frame_wait(), Some(logo::FRAME));
+    // 위 본문(예제 박스)은 전체 폭을 쓴다
+    assert_eq!(find_in_row(&buf, find(&buf, "Example").1, "┐"), Some(139));
+    // 아래 결과 창 자리는 무대 앞에서 끝나고, 같은 높이의 무대에 로고 점이 있다
+    let stage = 140 - logo::STAGE_WIDTH;
+    let (_, panel_top) = find(&buf, "Output");
+    assert_eq!(find_in_row(&buf, panel_top, "┐"), Some(stage - 1));
+    let mut dots = 0;
+    for y in panel_top..39 {
+        for x in stage..140 {
+            let symbol = buf[(x, y)].symbol();
+            assert!(stage_cell(symbol), "({x}, {y}) {symbol:?}");
+            dots += usize::from(symbol.starts_with(|c| c != ' ' && c != '·'));
+        }
+    }
+    assert!(dots > 50, "로고 점 {dots}칸");
+    // 무대 위(본문 영역)에는 벌이 없다
+    assert!(render(&app, 140, 40).contains("read · run · quiz"));
+
+    // 좁거나 낮은 화면에서는 무대 없이 전체 폭을 쓴다
+    for (w, h) in [(109, 40), (140, 13)] {
+        buffer(&app, w, h);
+        assert_eq!(app.frame_wait(), None, "{w}x{h}");
+    }
+    // 무대가 생기는 가장 작은 크기
+    buffer(&app, 110, 2 + logo::STAGE_MIN_BODY.1);
+    assert!(app.frame_wait().is_some());
+}
+
+#[test]
+fn logo_renders_on_every_screen() {
+    // 스모크: 로고를 켜고 모든 화면·크기에서 화면 안에 그려진다
+    for (w, h) in [(110, 30), (140, 40), (200, 60)] {
+        let mut app = fixture_app();
+        app.start(Some(0));
+        app.logo = Instant::now().checked_sub(Duration::from_millis(3500));
+        render(&app, w, h);
+        app.output = Some(fake_output(true));
+        render(&app, w, h);
+        quiz_from_start(&mut app);
+        render(&app, w, h);
+        show_hint(&mut app);
+        render(&app, w, h);
+        show_answer(&mut app);
+        press(&mut app, KeyCode::Enter);
+        render(&app, w, h);
+    }
+}

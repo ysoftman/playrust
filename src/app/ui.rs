@@ -10,6 +10,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, ListState, Padding, Paragraph, Widget};
 
+use super::logo::{self, STAGE_HEIGHT, STAGE_MIN_BODY, STAGE_WIDTH};
 use super::style::{
     BLACK, BLUE, COMMENT, CURSORLINE, CYAN, GRAY, GREEN, ORANGE, PURPLE, RED, SEARCH_BG, WRONG_BG,
     YELLOW, badge, float_block, kind_style, mode_color, panel_block, rich, styled, text_area,
@@ -54,6 +55,9 @@ pub(super) const QUIZ_LEADER_HELP: &str =
     "r run · h hint · a show solution · any other key cancels";
 /// 맞히거나 정답을 본 뒤 (a 는 할 일이 없다)
 pub(super) const LOCKED_LEADER_HELP: &str = "r run · h hint · any other key cancels";
+
+/// 실행 전 레슨 화면의 빈 결과 창 안내 (로고 옆에 결과 창 자리를 둘 때)
+pub(super) const OUTPUT_TIP: &str = ",r run: the example's output shows here";
 
 pub(super) const QUIZ_TIP: &str =
     "Tip: vim keys in NORMAL (Esc): h l w b x cw ciw diw dd u · ? all keys";
@@ -110,6 +114,64 @@ fn chrome(frame: &mut Frame, app: &App, header: Line, foot: Line) -> Rect {
     };
     frame.render_widget(foot, bottom);
     body
+}
+
+/// 아래 결과 창 자리와 그 오른쪽 로고 무대. 로고 애니메이션을 켰고 본문이 넉넉하면 둘을 같은 높이로
+/// 묶어 본문 아래에 둔다 (위 본문은 전체 폭을 쓴다). 무대가 있는지 app 에 남겨 키가 없어도 다음
+/// 프레임을 그리게 한다
+struct Dock {
+    /// 로고를 켠 시각 (무대가 없으면 None)
+    logo: Option<std::time::Instant>,
+    /// 결과 창 폭 (무대가 있으면 그만큼 좁다)
+    width: u16,
+}
+
+impl Dock {
+    fn new(app: &App, body: Rect) -> Self {
+        let (min_w, min_h) = STAGE_MIN_BODY;
+        let logo = app
+            .logo
+            .filter(|_| body.width >= min_w && body.height >= min_h);
+        app.animating.set(logo.is_some());
+        let width = match logo {
+            Some(_) => body.width - STAGE_WIDTH,
+            None => body.width,
+        };
+        Self { logo, width }
+    }
+
+    /// 결과 창 내용을 접을 영역 (결과 창 폭의 body)
+    fn panel(&self, body: Rect) -> Rect {
+        Rect {
+            width: self.width,
+            ..body
+        }
+    }
+
+    /// 아래 자리 높이: 결과 창 높이, 무대가 있으면 적어도 무대 높이
+    fn height(&self, panel: u16) -> u16 {
+        match self.logo {
+            Some(_) => panel.max(STAGE_HEIGHT),
+            None => panel,
+        }
+    }
+
+    /// 아래 자리(area) 오른쪽 무대에 로고를 그리고 결과 창 자리를 돌려준다
+    fn draw(&self, frame: &mut Frame, area: Rect) -> Rect {
+        let Some(start) = self.logo else {
+            return area;
+        };
+        let [panel, stage] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(STAGE_WIDTH)]).areas(area);
+        logo::draw(frame.buffer_mut(), stage, start.elapsed().as_secs_f64());
+        panel
+    }
+}
+
+/// 결과 창이 아직 없을 때 로고 옆을 채우는 빈 창 (흐린 안내 한 줄)
+fn empty_panel(frame: &mut Frame, area: Rect, block: Block, text: &str) {
+    let lines = wrap_lines(&[help(text)], block.inner(area).width);
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn help(text: &str) -> Line<'_> {
@@ -388,16 +450,25 @@ fn lesson_ui(frame: &mut Frame, app: &App) {
     };
     let body = chrome(frame, app, Line::from(header), foot);
 
-    let output = app.output.as_ref().map(|o| {
-        // 위 예제 박스와 글 시작 칸을 맞춘다
-        let block = panel_block()
+    // 위 예제 박스와 글 시작 칸을 맞춘다
+    let output_block = || {
+        panel_block()
             .title(" Output ")
-            .padding(Padding::horizontal(1));
-        Panel::new(&output_lines(o), block, body, body.height * 2 / 5)
+            .padding(Padding::horizontal(1))
+    };
+    let dock = Dock::new(app, body);
+    let output = app.output.as_ref().map(|o| {
+        Panel::new(
+            &output_lines(o),
+            output_block(),
+            dock.panel(body),
+            body.height * 2 / 5,
+        )
     });
-    let output_h = output.as_ref().map_or(0, |o| o.height);
+    let output_h = dock.height(output.as_ref().map_or(0, |o| o.height));
     let [main, panel] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(output_h)]).areas(body);
+    let panel = dock.draw(frame, panel);
     // 설명, 빈 줄, 예제 박스를 한 장(page)에 다 그린 뒤 보이는 줄만 옮긴다.
     // 같이 스크롤되면서도 화면 밖으로 반쯤 나간 박스의 테두리가 온전하게 남는다.
     // 박스는 아래 실행 패널과 폭을 맞추고, 코드는 nvim 의 `wrap` 처럼 글자 단위로 접는다
@@ -608,12 +679,19 @@ fn lesson_ui(frame: &mut Frame, app: &App) {
     }
 
     // 출력이 넘치면 테두리에 스크롤 키를 알린다 (보기에서는 PgUp/PgDn 이 본문이라 편집에 들어가서)
-    if let Some(Panel { lines, block, .. }) = output {
-        let hint = match editor {
-            Some(_) => " PgUp/PgDn ",
-            None => " ,e then PgUp/PgDn ",
-        };
-        render_scrolled(frame, panel, lines, block, &app.panel_scroll, hint);
+    match output {
+        Some(Panel { lines, block, .. }) => {
+            let hint = match editor {
+                Some(_) => " PgUp/PgDn ",
+                None => " ,e then PgUp/PgDn ",
+            };
+            render_scrolled(frame, panel, lines, block, &app.panel_scroll, hint);
+        }
+        // 로고 옆 결과 창 자리는 실행 전에도 비워 두지 않는다
+        None if dock.logo.is_some() => {
+            empty_panel(frame, panel, output_block(), OUTPUT_TIP);
+        }
+        None => {}
     }
     // 검색 이동에서 일치가 없거나 편집을 마칠 때 포맷하지 못했으면 vim 처럼 하단 줄에 알린다
     // (다음 키까지)
@@ -801,16 +879,24 @@ fn quiz_ui(frame: &mut Frame, app: &App) {
     let prompt = wrap_lines(&rich(&app.current_quiz().prompt), text_area(body).width);
     let prompt_h = to_u16(prompt.len()).min(3);
 
+    let dock = Dock::new(app, body);
     let panel_lines = quiz_panel(app);
-    let panel = (!panel_lines.is_empty())
-        .then(|| Panel::new(&panel_lines, panel_block(), body, body.height / 2));
+    let panel = (!panel_lines.is_empty()).then(|| {
+        Panel::new(
+            &panel_lines,
+            panel_block(),
+            dock.panel(body),
+            body.height / 2,
+        )
+    });
 
     let [prompt_area, code_area, panel_area] = Layout::vertical([
         Constraint::Length(prompt_h),
         Constraint::Min(0),
-        Constraint::Length(panel_height(panel.as_ref())),
+        Constraint::Length(dock.height(panel_height(panel.as_ref()))),
     ])
     .areas(body);
+    let panel_area = dock.draw(frame, panel_area);
     frame.render_widget(Paragraph::new(prompt), text_area(prompt_area));
 
     let (lines, (row, col)) = code_lines(app);
@@ -839,7 +925,11 @@ fn quiz_ui(frame: &mut Frame, app: &App) {
     } else {
         QUIZ_TIP
     };
-    render_panel(frame, panel_area, panel, tip, &app.panel_scroll);
+    // 로고 옆에서는 팁 한 줄도 창 안에 둔다
+    match panel {
+        None if dock.logo.is_some() => empty_panel(frame, panel_area, panel_block(), tip),
+        panel => render_panel(frame, panel_area, panel, tip, &app.panel_scroll),
+    }
 }
 
 fn result_ui(frame: &mut Frame, app: &App) {
@@ -859,6 +949,11 @@ fn result_ui(frame: &mut Frame, app: &App) {
             .into(),
         help(keys),
     );
+    // 결과 화면은 아래 창이 없어 무대만 오른쪽 아래에 둔다
+    let dock = Dock::new(app, body);
+    let [body, bottom] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(dock.height(0))]).areas(body);
+    dock.draw(frame, bottom);
     let mut lines: Vec<Line> = vec![
         Line::default(),
         format!("Score: {}/{total}", app.score).bold().into(),

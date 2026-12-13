@@ -1,5 +1,5 @@
 title = "크레이트와 모듈"
-summary = "크레이트와 크레이트 루트, mod 로 묶기, 기본 비공개와 pub 공개, pub struct 의 필드, crate:: 경로, use"
+summary = "크레이트와 크레이트 루트, mod 로 묶기, 기본 비공개와 pub 공개, pub(crate)·pub(super) 범위, pub struct 의 필드, crate:: 경로, use"
 concept = '''
 모듈(module)은 관련된 함수, 구조체, 열거형 등을 하나의 이름 공간으로 묶는 단위입니다. `mod 이름 { ... }` 으로 만들고, 큰 프로그램에서는 파일 하나가 모듈 하나가 되기도 합니다.
 
@@ -14,6 +14,9 @@ Rust 에서는 함수, 구조체, 열거형, 상수, 모듈 등 모든 항목이
 - `pub struct`: 타입 이름만 공개됩니다. 필드는 여전히 비공개라서, 바깥에서 읽거나 쓰려면 필드마다 `pub` 를 따로 붙여야 합니다.
 - `pub enum`: 열거형은 공개하면 모든 variant 가 함께 공개됩니다.
 - `pub(crate) fn`: 같은 크레이트 안에서는 어디서나 쓸 수 있지만, 이 크레이트를 가져다 쓰는 다른 크레이트에는 공개하지 않습니다.
+- `pub(super) fn`: 바로 바깥(부모) 모듈까지만 공개합니다. 부모 모듈과 그 안의 다른 하위 모듈에서는 쓸 수 있지만, 부모보다 더 바깥에서는 비공개 항목처럼 쓸 수 없습니다. 하위 모듈로 나눈 도우미 함수를 부모 모듈에게만 보여 줄 때 씁니다. 예제의 `audit` 모듈은 `pub mod` 라 바깥에서 경로로 가리킬 수 있지만, 그 안의 `allowed` 는 `pub(super)` 라 부모인 `bank` 의 `deposit` 에서만 부를 수 있고 `main` 에서는 부를 수 없습니다.
+
+`pub(crate)` 와 `pub(super)` 는 `pub(in 경로)` 로 공개 범위를 정하는 방법의 줄임 표기입니다. `pub(in crate::bank)` 처럼 바깥쪽(조상) 모듈 경로를 직접 적어 그 모듈 안까지만 공개할 수도 있습니다.
 
 필드를 비공개로 두고 `pub fn new` 와 메서드만 공개하면, 바깥에서는 정해진 방법으로만 값을 만들고 바꿀 수 있습니다(캡슐화). 비공개 필드가 하나라도 있으면 바깥에서 `Account { owner, balance: 0 }` 처럼 직접 만들 수 없습니다. 예제의 `balance()` 처럼 필드와 같은 이름의 메서드만 공개해 읽기만 허용하는 방식도 흔합니다.
 
@@ -40,6 +43,11 @@ mod bank {
         }
 
         pub fn deposit(&mut self, amount: u32) {
+            // 하위 모듈의 pub(super) 함수: 부모인 bank 안이라 부를 수 있다
+            if !audit::allowed(amount) {
+                println!("[거절] 한 번에 {}원까지 입금할 수 있습니다", audit::LIMIT);
+                return;
+            }
             self.balance += amount;
             log("입금", amount);
         }
@@ -53,6 +61,15 @@ mod bank {
     fn log(kind: &str, amount: u32) {
         println!("[기록] {kind} {amount}원");
     }
+
+    // 모듈은 pub 이지만 안의 항목은 pub(super): 부모인 bank 까지만 공개된다
+    pub mod audit {
+        pub(super) const LIMIT: u32 = 100_000;
+
+        pub(super) fn allowed(amount: u32) -> bool {
+            amount <= LIMIT
+        }
+    }
 }
 
 // crate:: 는 크레이트 루트부터 찾는 절대 경로 (여기서는 bank::Account 와 같다)
@@ -61,10 +78,12 @@ use crate::bank::Account;
 fn main() {
     let mut acc = Account::new("철수");
     acc.deposit(1000);
+    acc.deposit(500_000);
     println!("{}의 잔액: {}원", acc.owner, acc.balance());
 
     // acc.balance = 5000; // 에러: field `balance` of struct `Account` is private
     // bank::log("출금", 10); // 에러: function `log` is private
+    // bank::audit::allowed(10); // 에러: function `allowed` is private (bank 바깥)
 }
 '''
 

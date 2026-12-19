@@ -1,5 +1,5 @@
 title = "클로저와 이터레이터"
-summary = "클로저 |x| x + 1, 환경 캡처, iter().map().filter().collect(), sum"
+summary = "클로저 |x| x + 1, 환경 캡처, iter().map().filter().collect(), sum, inspect 로 들여다보기"
 concept = '''
 클로저(closure)는 이름 없이 만들어 변수에 담거나 다른 함수에 넘길 수 있는 작은 함수입니다. `let add_one = |x| x + 1;` 처럼 매개변수를 세로 막대 `|` 두 개 사이에 쓰고, 본문이 여러 줄이면 `{ }` 로 감쌉니다. 호출은 함수처럼 `add_one(5)` 로 합니다.
 
@@ -12,8 +12,13 @@ concept = '''
 - `filter(|x| ...)`: 클로저가 `true` 를 돌려준 원소만 남깁니다. 클로저가 원소의 참조를 받으므로 `*x` 처럼 역참조가 필요할 때가 있습니다.
 - `collect()`: 결과를 `Vec` 등으로 모읍니다. `let v: Vec<i32> = ...` 처럼 결과 타입을 알려 줘야 합니다.
 - `sum()`: 모든 원소를 더합니다. 이것도 `let total: i32 = ...` 처럼 결과 타입이 필요합니다.
+- `inspect(|x| ...)`: 원소를 바꾸지 않고 그대로 다음 단계로 넘기면서, 지나가는 원소를 클로저로 들여다봅니다. 체인 중간에 `println!` 을 넣어 단계마다 어떤 값이 지나가는지 확인할 때(디버깅) 씁니다.
 
 이터레이터는 게으르게(lazy) 동작해서, `collect` 나 `sum` 처럼 결과를 만드는 메서드를 호출해야 비로소 실제 계산이 일어납니다.
+
+`inspect` 로 찍어 보면 이 게으른 동작이 보입니다. 예제처럼 `map` 앞뒤에 `inspect` 를 넣으면, 모든 원소에 `map` 을 먼저 끝내고 다음 단계로 가는 것이 아니라 원소 하나가 체인 전체를 통과한 뒤 다음 원소가 꺼내집니다. `collect` 를 빼면 아무것도 출력되지 않습니다.
+
+Option 과 Result 에도 같은 이름의 `inspect` 가 있습니다. `Some`/`Ok` 일 때만 안의 값을 클로저로 들여다보고 원래 값을 그대로 돌려주며, Result 의 `inspect_err` 는 `Err` 일 때 에러를 들여다봅니다.
 '''
 example = '''
 fn main() {
@@ -33,6 +38,16 @@ fn main() {
 
     let total: i32 = nums.iter().sum();
     println!("합계: {total}");
+
+    // inspect 는 값을 바꾸지 않고, 지나가는 원소를 들여다보기만 한다
+    let picked: Vec<i32> = vec![1, 2, 3]
+        .iter()
+        .inspect(|x| println!("꺼냄: {x}"))
+        .map(|x| x * 10)
+        .inspect(|x| println!("  10배: {x}"))
+        .filter(|x| *x > 10)
+        .collect();
+    println!("10 보다 큰 값: {:?}", picked);
 }
 '''
 

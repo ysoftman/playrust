@@ -1,0 +1,130 @@
+title = "todo!(): 나중에 채울 자리 표시"
+summary = "todo!() 로 본문 미뤄 두기, 메시지 넣기, 실행되면 panic, 어떤 타입에도 맞는 ! 타입, unimplemented!·unreachable! 비교"
+concept = '''
+프로그램을 만들다 보면 함수의 이름과 매개변수, 반환 타입부터 정해 두고 본문은 나중에 채우고 싶을 때가 있습니다. 하지만 `fn tax(price: u32) -> u32 { }` 처럼 본문을 비워 두면 함수가 `()` 를 돌려주는 셈이라 `expected u32, found ()` 컴파일 에러가 납니다.
+
+이럴 때 본문에 `todo!()` 를 씁니다. `todo!()` 는 "아직 구현하지 않았음"을 표시하는 매크로로, 반환 타입이 무엇이든 컴파일이 통과합니다.
+- 실행 중에 `todo!()` 에 도달하면 `not yet implemented` 메시지와 함께 panic 으로 프로그램을 멈춥니다.
+- `todo!("둘레 계산")` 처럼 메시지를 넣으면 `not yet implemented: 둘레 계산` 으로 출력됩니다. `println!` 처럼 `todo!("{grade} 등급")` 같은 형식 문자열도 쓸 수 있습니다.
+- 컴파일은 되고 그 줄이 실행될 때만 멈추므로, 호출되지 않는 함수나 선택되지 않는 match 갈래에 있는 `todo!()` 는 프로그램 실행을 방해하지 않습니다.
+
+어떻게 아무 타입 자리에나 쓸 수 있을까요? `todo!()` 는 값을 돌려주지 않고 panic 으로 끝나는 식이라 타입이 `!`(never 타입)입니다. 값이 절대 만들어지지 않으므로 `!` 는 `u32`, `f64`, `String` 등 어떤 타입으로도 바뀔 수 있습니다. 그래서 함수 본문, match 의 한 갈래, `let x: i32 = todo!();` 의 오른쪽 등 어디에 써도 타입이 맞습니다. `panic!(...)` 도 같은 `!` 타입이고, 항상 panic 하는 함수는 `fn fail() -> !` 처럼 반환 타입을 `!` 로 적습니다.
+
+트레이트를 구현할 때도 유용합니다. 기본 구현이 없는 메서드는 모두 구현해야 컴파일되는데, 지금 필요한 메서드만 먼저 구현하고 나머지는 `todo!()` 로 채워 두면 됩니다. 이렇게 뼈대 전체를 먼저 세워 두면, 하나씩 채워 가는 동안에도 컴파일러가 나머지 코드의 타입을 계속 검사해 줍니다.
+
+본문이 `todo!()` 뿐인 함수는 매개변수를 쓰지 않으므로 `unused variable` 경고가 나옵니다. 경고는 컴파일을 막지 않으니 그대로 두거나, `_weight` 처럼 이름 앞에 `_` 를 붙여 끌 수 있습니다.
+
+비슷하게 panic 하는 매크로가 두 개 더 있습니다. 멈추는 동작은 같고 뜻(의도)이 다릅니다.
+- `unimplemented!()`: 이 기능은 구현하지 않는다(지원하지 않는다)는 뜻이며, 메시지는 `not implemented` 입니다. `todo!()` 는 "곧 채울 예정"이라는 뜻이라, 둘을 구분해 쓰면 코드를 읽는 사람이 의도를 알 수 있습니다.
+- `unreachable!()`: 논리적으로 절대 올 수 없는 곳에 씁니다. 예를 들어 `n % 7` 의 결과는 0~6 뿐이지만 컴파일러는 이를 모르므로 match 에 `_` 갈래가 필요하고, 그 갈래에 `unreachable!()` 를 둡니다. 도달하면 `internal error: entered unreachable code` 로 panic 합니다.
+
+`todo!()` 가 남은 채로 프로그램을 완성하면 그 경로를 실행하는 순간 멈추므로, 마무리할 때는 코드에서 `todo!` 를 검색해 모두 채웠는지 확인하세요.
+'''
+example = '''
+trait Shape {
+    fn area(&self) -> f64;
+    fn perimeter(&self) -> f64;
+}
+
+struct Square {
+    side: f64,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f64 {
+        self.side * self.side
+    }
+
+    // 트레이트의 메서드는 모두 구현해야 하므로 일단 todo!() 로 채워 둔다
+    fn perimeter(&self) -> f64 {
+        todo!("정사각형 둘레")
+    }
+}
+
+// 반환 타입이 u32 여도 본문을 todo!() 로 비워 두면 컴파일된다
+fn shipping_fee(weight: u32) -> u32 {
+    todo!()
+}
+
+fn discount(price: u32, grade: char) -> u32 {
+    match grade {
+        'A' => price * 90 / 100,
+        'B' => todo!("{grade} 등급 할인율 정하기"),
+        _ => price,
+    }
+}
+
+fn main() {
+    let sq = Square { side: 3.0 };
+    println!("넓이: {}", sq.area());
+    println!("A 등급: {}원", discount(10_000, 'A'));
+    println!("C 등급: {}원", discount(10_000, 'C'));
+
+    // 주석을 풀고 실행하면 그 줄에서 not yet implemented 로 panic 한다
+    // println!("둘레: {}", sq.perimeter());
+    // println!("배송비: {}원", shipping_fee(3));
+    // println!("B 등급: {}원", discount(10_000, 'B'));
+}
+'''
+
+[[quiz]]
+prompt = "세금 계산은 나중에 구현하기로 하고, 본문에 아직 구현하지 않았다는 표시를 넣어 컴파일되게 하세요"
+code = '''
+fn tax(price: u32) -> u32 {
+    ___
+}
+
+fn main() {
+    let price = 10_000;
+    println!("가격: {price}원");
+    // println!("세금: {}원", tax(price));
+}
+'''
+answers = ["todo!()"]
+hint = "할 일(to do)을 뜻하는 매크로를 괄호까지 씁니다"
+explanation = "본문을 비워 두면 `()` 를 돌려주는 셈이라 `expected u32, found ()` 에러가 나지만, `todo!()` 는 `!` 타입이라 반환 타입 u32 자리에 맞습니다. tax 를 호출하지 않으므로 `가격: 10000원` 을 출력하고 정상 종료합니다. main 의 주석을 풀고 실행하면 `not yet implemented` 로 panic 합니다."
+
+[[quiz]]
+prompt = "화~토요일은 나중에 채울 자리로, 나머지 연산 결과로는 절대 올 수 없는 갈래는 도달 불가로 표시하세요"
+code = '''
+fn day_name(n: u32) -> &'static str {
+    match n % 7 {
+        0 => "일",
+        1 => "월",
+        2..=6 => ___!("화~토요일"),
+        _ => ___!(),
+    }
+}
+
+fn main() {
+    println!("0 → {}요일", day_name(0));
+    println!("8 → {}요일", day_name(8));
+}
+'''
+answers = ["todo", "unreachable"]
+hint = "곧 채울 자리에는 할 일(to do), 올 수 없는 자리에는 '도달할 수 없는'을 뜻하는 영어 단어"
+explanation = "`n % 7` 은 0~6 만 나오지만 컴파일러는 u32 의 모든 값을 따지므로 `_` 갈래가 있어야 합니다. 논리적으로 올 수 없는 그 갈래에는 `unreachable!()` 를, 구현을 미룬 2~6 에는 `todo!(...)` 를 씁니다. 0 과 8 은 각각 0, 1 갈래로 가므로 `0 → 일요일`, `8 → 월요일` 이 출력됩니다."
+
+[[quiz]]
+prompt = "항상 panic 하는 fail 함수의 반환 타입을 적어, i32 를 돌려주는 if 의 else 갈래에서 쓸 수 있게 하세요"
+code = '''
+fn fail(reason: &str) -> ___ {
+    panic!("실패: {reason}");
+}
+
+fn check(n: i32) -> i32 {
+    if n >= 0 {
+        n
+    } else {
+        fail("음수는 받을 수 없습니다")
+    }
+}
+
+fn main() {
+    println!("{}", check(5));
+    println!("{}", check(42));
+}
+'''
+answers = ["!"]
+hint = "값을 절대 돌려주지 않는 never 타입은 느낌표 한 글자입니다"
+explanation = "`-> !` 는 이 함수가 값을 돌려주며 정상적으로 돌아오는 일이 없다(panic 으로 멈춘다)는 뜻입니다. `!` 타입은 어떤 타입으로도 바뀔 수 있어 i32 를 돌려주는 if 의 else 갈래에 쓸 수 있고, `todo!()` 를 아무 타입 자리에나 쓸 수 있는 것도 같은 이유입니다. 5 와 42 는 0 이상이므로 그대로 출력됩니다."
